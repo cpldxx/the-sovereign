@@ -62,7 +62,7 @@ running the lab, labeling, or a decision.
 - [x] Research's "already read" check fails closed when the KG can't be reached (2026-11-27)
 
 ### I2 · Baselines on the same exam
-- [ ] Exam answerers are pluggable; the graph is one of them
+- [x] Exam answerers are pluggable; the graph is one of them (2026-11-28)
 - [ ] Closed book: the model alone
 - [ ] Plain RAG over the stored pages, with the same token budget as the graph's context
 - [ ] Live search at question time, without the graph

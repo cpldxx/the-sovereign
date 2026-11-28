@@ -26,10 +26,13 @@
     score  100 × points / (2 × questions); per core question the same — open below 25, answered from 75
     loop   the practice set's open questions are the learning cycle's first gaps (learning.gaps): research goes where
            practice is weakest — and the exam's next sitting shows whether the graph learned the subject
+    who    the graph is one answerer (Answerer): answerers without it sit the same questions, graded by the same grader,
+           so a score says what the graph adds (docs/roadmap.md, Phase I · I2). Each answerer's sittings are a series
+           of their own; the scores, the briefing and research's gaps read only the graph's
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches";
-each sitting an ExamRun document (its `kind`: "practice", or none for the exam).
+each sitting an ExamRun document (its `kind`: "practice", or none for the exam; its `answerer`, or none for the graph).
 """
 
 import asyncio
@@ -168,6 +171,45 @@ def _cited(text: str, n: int) -> tuple[str, list[int]]:
                       if 1 <= int(x) <= n})
     clean = re.sub(r"\s*\[\d+\]", "", _FACTS_LINE.sub("", text)).strip()
     return clean, numbers
+
+
+class Answerer:
+    """Who sits the exam. Per question: what it is shown (`context`: items with a `uid`, each read as `text`), then its
+    answer written from that alone with `prompt`, citing the items it rests on as [n] under `label`. Shown nothing, it
+    answers `nothing`; citing nothing, it earns nothing. Every answerer has the same grader (COMPARE)."""
+    name = ""
+    prompt = ANSWER
+    label = "FACTS"
+    nothing = ""
+
+    async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
+        raise NotImplementedError
+
+    def text(self, item: dict) -> str:
+        raise NotImplementedError
+
+
+class Graph(Answerer):
+    """Graph RAG (kg.query): the facts closest to the question, then the strongest around them."""
+    name = "graph"
+    nothing = "The graph holds nothing on this yet."
+
+    async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
+        return (await kg.query(db, domain, q["question"], 8))["facts"][:FACTS_SHOWN]
+
+    def text(self, item: dict) -> str:
+        return item["fact"]
+
+
+GRAPH = Graph()
+ANSWERERS: dict[str, Answerer] = {GRAPH.name: GRAPH}
+
+
+def answerer(name: str) -> Answerer:
+    if name not in ANSWERERS:
+        raise ExamError(f"No answerer {name!r} — there are: {', '.join(ANSWERERS)}")
+    return ANSWERERS[name]
+
 
 COMPARE = """You compare a knowledge graph's ANSWER to a question with the REFERENCE answer from an authoritative source.
 - points 2: the answer gives the reference answer — the same key facts, names, numbers (other wording or more detail
@@ -473,25 +515,26 @@ def _graded(question: str, reference: str, answer: str) -> str:
     return hashlib.sha1(json.dumps([question, reference, answer], ensure_ascii=False).encode()).hexdigest()[:16]
 
 
-async def _grades(db: ArcadeDB, domain: str, kind: str, runs: int = 20) -> dict[str, tuple[int, bool]]:
-    """The grades this grader gave at the recent sittings, by question, reference and answer: the same answer is
-    graded the same. 2026-10-29: practice sat twice on one graph wrote all 19 answers the same to the byte, and two
-    got 1 one time, 0 the next (the GPU shared) — the score moved by 5 with nothing changed."""
+async def _grades(db: ArcadeDB, domain: str, kind: str, runs: int = 20,
+                  who: Answerer = GRAPH) -> dict[str, tuple[int, bool]]:
+    """The grades this grader gave at the answerer's recent sittings, by question, reference and answer: the same
+    answer is graded the same. 2026-10-29: practice sat twice on one graph wrote all 19 answers the same to the byte,
+    and two got 1 one time, 0 the next (the GPU shared) — the score moved by 5 with nothing changed."""
     memo: dict[str, tuple[int, bool]] = {}
-    for run in reversed(await kgdb.find_docs(db, domain, "ExamRun", RUN_JSON, _of(kind), order="n DESC", limit=runs)):
+    for run in reversed(await _sittings(db, domain, kind, who.name, RUN_JSON, runs)):
         for x in run.get("items") or []:
             if x.get("grader") == GRADER and x.get("facts"):
                 memo[_graded(x["question"], x.get("reference", ""), x["answer"])] = (x["points"], x["conflict"])
     return memo
 
 
-async def _grade(domain: str, q: dict, facts: list[dict], memo: dict | None = None) -> Verdict:
-    """The graph's answer from its facts alone, then its grade against the reference — the one it had before (`memo`)
-    if the answer is the same."""
+async def _grade(domain: str, q: dict, facts: list[dict], memo: dict | None = None, who: Answerer = GRAPH) -> Verdict:
+    """The answerer's answer from what it was shown (`facts`) alone, then its grade against the reference — the one it
+    had before (`memo`) if the answer is the same."""
     if not facts:
-        return Verdict(answer="The graph holds nothing on this yet.")
-    shown = "\n".join(f"[{i + 1}] {f['fact']}" for i, f in enumerate(facts))
-    text = await _ask(str, ANSWER, f"QUESTION: {q['question']}\n\nFACTS:\n{shown}", exact=True)
+        return Verdict(answer=who.nothing)
+    shown = "\n".join(f"[{i + 1}] {who.text(f)}" for i, f in enumerate(facts))
+    text = await _ask(str, who.prompt, f"QUESTION: {q['question']}\n\n{who.label}:\n{shown}", exact=True)
     answer, cited = _cited(str(text), len(facts))
     v = Verdict(answer=answer, facts=cited)
     if not cited or not q.get("answer"):
@@ -511,9 +554,9 @@ def _status(score: int | None) -> str:
     return "answered" if score >= ANSWERED else "partial" if score >= PARTIAL else "open"
 
 
-def _evidence(q: dict, found: list[dict]) -> str:
-    """What a verdict follows from: the question, its reference and the facts shown."""
-    return hashlib.sha1(json.dumps([q["question"], q.get("answer", ""), [f["fact"] for f in found]],
+def _evidence(q: dict, found: list[dict], who: Answerer = GRAPH) -> str:
+    """What a verdict follows from: the question, its reference and what the answerer was shown."""
+    return hashlib.sha1(json.dumps([q["question"], q.get("answer", ""), [who.text(f) for f in found]],
                                    ensure_ascii=False).encode()).hexdigest()[:16]
 
 
@@ -523,30 +566,33 @@ def _kept(item: dict, found: list[dict]) -> Verdict:
                    facts=[n + 1 for n, f in enumerate(found) if f["uid"] in item["facts"]])
 
 
-async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam") -> dict:
-    """One sitting of the exam or of the practice set (`kind`): every question answered from the graph alone, graded
-    against its reference, stored. `fresh`: new questions first. ExamError without a charter; Busy while another
-    sitting of the domain runs."""
+async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam", by: str = GRAPH.name) -> dict:
+    """One sitting of the exam or of the practice set (`kind`) by one answerer (`by`; the graph by default): every
+    question answered from what the answerer is shown alone, graded against its reference, stored. `fresh`: new
+    questions first. ExamError without a charter or for an unknown answerer; Busy while another sitting of the domain
+    runs."""
+    who = answerer(by)
     if domain in _running:
         raise Busy(f"The exam of {domain} is being taken already")
     _running.add(domain)
     started = time.monotonic()
     try:
         exam = await ensure(db, domain, fresh, kind)
-        last = await latest(db, domain, kind)
+        last = await latest(db, domain, kind, who.name)
         before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
-        memo = await _grades(db, domain, kind)
+        memo = await _grades(db, domain, kind, who=who)
         items = []
         for i, q in enumerate(exam["questions"]):
             found: list[dict] = []
             evidence = ""
             try:
-                with activity.working(domain, "learning", f"exam {i + 1}/{len(exam['questions'])}"):
-                    found = (await kg.query(db, domain, q["question"], 8))["facts"][:FACTS_SHOWN]
-                    evidence = _evidence(q, found)
+                with activity.working(domain, "learning", f"exam {i + 1}/{len(exam['questions'])}"
+                                                          + ("" if who.name == GRAPH.name else f" ({who.name})")):
+                    found = await who.context(db, domain, q)
+                    evidence = _evidence(q, found, who)
                     old = before.get(q["id"])
                     v = (_kept(old, found) if old and old.get("evidence") == evidence
-                         and old.get("grader", GRADER) == GRADER else await _grade(domain, q, found, memo))
+                         and old.get("grader", GRADER) == GRADER else await _grade(domain, q, found, memo, who))
             except Exception as e:   # one question that can't be graded scores nothing; the sitting goes on
                 print(f"[Exam] {domain}: {q['id']} not graded: {type(e).__name__}: {e}"[:300], flush=True)
                 evidence = ""        # graded again next time
@@ -579,7 +625,7 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
                "total": len(items), "items": items, "cores": cores,
                "graph": {"entities": stats["entity_count"], "facts": stats["fact_count"]},
                "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
-               **({"kind": kind} if kind != "exam" else {})}
+               **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {})}
         return await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON)
     finally:
         _running.discard(domain)
@@ -608,20 +654,24 @@ def start(db: ArcadeDB, domain: str, fresh: bool = False, kinds: tuple[str, ...]
 
 # ── Reading the results ────────────────────────────────────────────────────
 
-def _of(kind: str) -> str:
-    return "kind = 'practice'" if kind == "practice" else "kind IS NULL"   # the exam's sittings predate `kind`
+async def _sittings(db: ArcadeDB, domain: str, kind: str, by: str, json_fields: tuple[str, ...],
+                    limit: int) -> list[dict]:
+    """One answerer's sittings of one set, newest first. The exam's sittings predate `kind`, the graph's `answerer`."""
+    where = ("kind = 'practice'" if kind == "practice" else "kind IS NULL") + \
+            (" AND answerer IS NULL" if by == GRAPH.name else " AND answerer = :answerer")
+    return await kgdb.find_docs(db, domain, "ExamRun", json_fields, where, order="n DESC", limit=limit, answerer=by)
 
 
-async def history(db: ArcadeDB, domain: str, limit: int = 60, kind: str = "exam") -> list[dict]:
+async def history(db: ArcadeDB, domain: str, limit: int = 60, kind: str = "exam", by: str = GRAPH.name) -> list[dict]:
     """Sittings, oldest first, without their answers: {uid, created_at, version, score, answered, partial, open,
-    total, graph}."""
-    rows = await kgdb.find_docs(db, domain, "ExamRun", ("graph",), _of(kind), order="n DESC", limit=limit)
+    total, graph} — the graph's unless another answerer is asked for (`by`)."""
+    rows = await _sittings(db, domain, kind, by, ("graph",), limit)
     keep = ("uid", "created_at", "version", "score", "answered", "partial", "open", "total", "graph")
     return [{k: r.get(k) for k in keep} for r in reversed(rows)]
 
 
-async def latest(db: ArcadeDB, domain: str, kind: str = "exam") -> dict | None:
-    rows = await kgdb.find_docs(db, domain, "ExamRun", RUN_JSON, _of(kind), order="n DESC", limit=1)
+async def latest(db: ArcadeDB, domain: str, kind: str = "exam", by: str = GRAPH.name) -> dict | None:
+    rows = await _sittings(db, domain, kind, by, RUN_JSON, 1)
     return rows[0] if rows else None
 
 

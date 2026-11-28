@@ -127,6 +127,86 @@ def test_the_graphs_answer_is_read_with_the_facts_it_cites():
     assert exam._cited("The facts don't say.", 5) == ("The facts don't say.", [])
 
 
+def test_a_graph_sitting_from_before_answerers_keeps_its_verdicts():
+    """What a verdict follows from is hashed as before answerers were pluggable: no stored verdict is asked again."""
+    q = {"question": "What kind of drug is Leqembi?", "answer": "An antibody against amyloid beta"}
+    assert exam._evidence(q, [{"uid": "f1", "fact": "Leqembi is an anti-amyloid antibody."}]) == "7947aaa246c3fc6f"
+
+
+async def test_an_unknown_answerer_never_sits():
+    with pytest.raises(exam.ExamError, match="graph"):
+        await exam.take(None, "d", by="nobody")
+    assert not exam.running("d")
+
+
+class _Pages(exam.Answerer):
+    """Stands in for a baseline: stored pages, one of which holds the first question's answer."""
+    name = "pages"
+    prompt = "Answer from the numbered PASSAGES only."
+    label = "PASSAGES"
+    nothing = "No page holds it."
+
+    async def context(self, db, domain, q):
+        return [{"uid": "ep1", "text": "Leqembi is an antibody."}] if q["question"].startswith("What kind") else []
+
+    def text(self, item):
+        return item["text"]
+
+
+async def test_each_answerer_sits_the_same_exam_and_keeps_its_own_series(monkeypatch):
+    """The graph is one answerer: another sits the same questions, graded the same way, and its sittings never stand
+    in the graph's scores, the briefing, or the verdicts the graph's next sitting keeps. The database is stood in."""
+    questions = [{"id": "q1", "core": 1, "question": "What kind of drug is Leqembi?", "answer": "An antibody"},
+                 {"id": "q2", "core": 1, "question": "How much did Leqembi slow decline in Clarity AD?",
+                  "answer": "27% over 18 months"}]
+    runs: list[dict] = []
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": questions}
+
+    async def find_docs(db, d, type_, fields=(), where="", order="", limit=100, **params):
+        by = None if "answerer IS NULL" in where else params["answerer"]
+        mine = [r for r in runs if "kind" not in r and r.get("answerer") == by]
+        return sorted(mine, key=lambda r: -r["n"])[:limit]
+
+    async def insert_doc(db, d, type_, doc, fields=()):
+        runs.append({**doc, "uid": f"run{len(runs)}"})
+        return runs[-1]
+
+    async def domain_stats(db, d):
+        return {"entity_count": 3, "fact_count": 2}
+
+    async def query(db, d, question, k):
+        return {"facts": [{"uid": "f1", "fact": "Leqembi is an antibody that slowed decline by 27%.", "sources": ["e"]}]}
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam.kgdb, "find_docs", find_docs)
+    monkeypatch.setattr(exam.kgdb, "insert_doc", insert_doc)
+    monkeypatch.setattr(exam.kgdb, "domain_stats", domain_stats)
+    monkeypatch.setattr(exam.kg, "query", query)
+    monkeypatch.setitem(exam.ANSWERERS, "pages", _Pages())
+    monkeypatch.setattr(exam, "Agent", _Agent)
+    _Agent.prompts = []
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in questions}
+
+    graph = await exam.take(None, "d")
+    pages = await exam.take(None, "d", by="pages")
+    assert "answerer" not in graph and pages["answerer"] == "pages"
+    assert (graph["score"], pages["score"]) == (100, 50)
+    assert pages["items"][1]["answer"] == "No page holds it." and pages["items"][0]["facts"] == ["ep1"]
+    # It answered from what it was shown, in its own words; the grader is the same for everyone.
+    shown = [p for system, p in _Agent.prompts if system == _Pages.prompt]
+    assert shown == ["QUESTION: What kind of drug is Leqembi?\n\nPASSAGES:\n[1] Leqembi is an antibody."]
+    assert {x["grader"] for x in graph["items"] + pages["items"]} == {exam.GRADER}
+    # Each series is its own: the graph's next sitting keeps its verdicts (nothing asked), the scores are the graph's.
+    _Agent.prompts = []
+    await exam.take(None, "d")
+    assert _Agent.prompts == []
+    assert [h["score"] for h in await exam.history(None, "d")] == [100, 100]
+    assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]
+    assert (await exam.latest(None, "d", by="pages"))["uid"] == pages["uid"]
+    assert "100/100 (was 100)" in await exam.line(None, "d")
+
+
 @pytest.fixture
 def domain(scratch, monkeypatch):
     monkeypatch.setattr(charter.registry, "load_domain", lambda d: {"config": {"description": "Alzheimer's"}})
