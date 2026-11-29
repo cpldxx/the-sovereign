@@ -63,7 +63,7 @@ running the lab, labeling, or a decision.
 
 ### I2 · Baselines on the same exam
 - [x] Exam answerers are pluggable; the graph is one of them (2026-11-28)
-- [ ] Closed book: the model alone
+- [x] Closed book: the model alone (2026-11-29)
 - [ ] Plain RAG over the stored pages, with the same token budget as the graph's context
 - [ ] Live search at question time, without the graph
 - [ ] One-shot deep research reports on the same topic

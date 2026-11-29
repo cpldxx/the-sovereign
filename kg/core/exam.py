@@ -27,8 +27,9 @@
     loop   the practice set's open questions are the learning cycle's first gaps (learning.gaps): research goes where
            practice is weakest — and the exam's next sitting shows whether the graph learned the subject
     who    the graph is one answerer (Answerer): answerers without it sit the same questions, graded by the same grader,
-           so a score says what the graph adds (docs/roadmap.md, Phase I · I2). Each answerer's sittings are a series
-           of their own; the scores, the briefing and research's gaps read only the graph's
+           so a score says what the graph adds (docs/roadmap.md, Phase I · I2) — the model alone (closed book), shown
+           nothing, says what it knew already. Each answerer's sittings are a series of their own; the scores, the
+           briefing and research's gaps read only the graph's
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches";
@@ -176,11 +177,13 @@ def _cited(text: str, n: int) -> tuple[str, list[int]]:
 class Answerer:
     """Who sits the exam. Per question: what it is shown (`context`: items with a `uid`, each read as `text`), then its
     answer written from that alone with `prompt`, citing the items it rests on as [n] under `label`. Shown nothing, it
-    answers `nothing`; citing nothing, it earns nothing. Every answerer has the same grader (COMPARE)."""
+    answers `nothing`; citing nothing, it earns nothing — unless it `cites` nothing by design (the model alone), when
+    its answer is graded as it stands. Every answerer has the same grader (COMPARE)."""
     name = ""
     prompt = ANSWER
     label = "FACTS"
     nothing = ""
+    cites = True
 
     async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
         raise NotImplementedError
@@ -201,8 +204,25 @@ class Graph(Answerer):
         return item["fact"]
 
 
-GRAPH = Graph()
-ANSWERERS: dict[str, Answerer] = {GRAPH.name: GRAPH}
+CLOSED = """Answer the question from what you know — no sources are given. One or two sentences. If you don't know,
+say so. Write in the question's language."""
+
+
+class ClosedBook(Answerer):
+    """The model alone, shown nothing: what it knows from training. The graph's score above it is what the graph adds."""
+    name = "closed_book"
+    prompt = CLOSED
+    cites = False
+
+    async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
+        return []
+
+    def text(self, item: dict) -> str:
+        return ""
+
+
+GRAPH, CLOSED_BOOK = Graph(), ClosedBook()
+ANSWERERS: dict[str, Answerer] = {who.name: who for who in (GRAPH, CLOSED_BOOK)}
 
 
 def answerer(name: str) -> Answerer:
@@ -522,8 +542,8 @@ async def _grades(db: ArcadeDB, domain: str, kind: str, runs: int = 20,
     and two got 1 one time, 0 the next (the GPU shared) — the score moved by 5 with nothing changed."""
     memo: dict[str, tuple[int, bool]] = {}
     for run in reversed(await _sittings(db, domain, kind, who.name, RUN_JSON, runs)):
-        for x in run.get("items") or []:
-            if x.get("grader") == GRADER and x.get("facts"):
+        for x in run.get("items") or []:   # graded: it cited something, or it cites nothing by design and was asked
+            if x.get("grader") == GRADER and (x.get("facts") or (not who.cites and x.get("evidence"))):
                 memo[_graded(x["question"], x.get("reference", ""), x["answer"])] = (x["points"], x["conflict"])
     return memo
 
@@ -531,13 +551,15 @@ async def _grades(db: ArcadeDB, domain: str, kind: str, runs: int = 20,
 async def _grade(domain: str, q: dict, facts: list[dict], memo: dict | None = None, who: Answerer = GRAPH) -> Verdict:
     """The answerer's answer from what it was shown (`facts`) alone, then its grade against the reference — the one it
     had before (`memo`) if the answer is the same."""
-    if not facts:
-        return Verdict(answer=who.nothing)
-    shown = "\n".join(f"[{i + 1}] {who.text(f)}" for i, f in enumerate(facts))
-    text = await _ask(str, who.prompt, f"QUESTION: {q['question']}\n\n{who.label}:\n{shown}", exact=True)
+    prompt = f"QUESTION: {q['question']}"
+    if who.cites:
+        if not facts:
+            return Verdict(answer=who.nothing)
+        prompt += f"\n\n{who.label}:\n" + "\n".join(f"[{i + 1}] {who.text(f)}" for i, f in enumerate(facts))
+    text = await _ask(str, who.prompt, prompt, exact=True)
     answer, cited = _cited(str(text), len(facts))
     v = Verdict(answer=answer, facts=cited)
-    if not cited or not q.get("answer"):
+    if (who.cites and not cited) or not q.get("answer"):
         return v                                      # an answer resting on no fact knows nothing
     if known := (memo or {}).get(_graded(q["question"], q["answer"], v.answer)):
         v.points, v.conflict = known
@@ -555,9 +577,10 @@ def _status(score: int | None) -> str:
 
 
 def _evidence(q: dict, found: list[dict], who: Answerer = GRAPH) -> str:
-    """What a verdict follows from: the question, its reference and what the answerer was shown."""
-    return hashlib.sha1(json.dumps([q["question"], q.get("answer", ""), [who.text(f) for f in found]],
-                                   ensure_ascii=False).encode()).hexdigest()[:16]
+    """What a verdict follows from: the question, its reference and what the answerer was shown — and, shown nothing by
+    design, its prompt (else a new prompt would never be asked: the same nothing is shown at every sitting)."""
+    basis = [q["question"], q.get("answer", ""), [who.text(f) for f in found]] + ([] if who.cites else [who.prompt])
+    return hashlib.sha1(json.dumps(basis, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def _kept(item: dict, found: list[dict]) -> Verdict:

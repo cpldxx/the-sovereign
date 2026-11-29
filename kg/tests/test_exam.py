@@ -153,16 +153,18 @@ class _Pages(exam.Answerer):
         return item["text"]
 
 
-async def test_each_answerer_sits_the_same_exam_and_keeps_its_own_series(monkeypatch):
-    """The graph is one answerer: another sits the same questions, graded the same way, and its sittings never stand
-    in the graph's scores, the briefing, or the verdicts the graph's next sitting keeps. The database is stood in."""
-    questions = [{"id": "q1", "core": 1, "question": "What kind of drug is Leqembi?", "answer": "An antibody"},
-                 {"id": "q2", "core": 1, "question": "How much did Leqembi slow decline in Clarity AD?",
-                  "answer": "27% over 18 months"}]
+QUESTIONS = [{"id": "q1", "core": 1, "question": "What kind of drug is Leqembi?", "answer": "An antibody"},
+             {"id": "q2", "core": 1, "question": "How much did Leqembi slow decline in Clarity AD?",
+              "answer": "27% over 18 months"}]
+
+
+@pytest.fixture
+def sittings(monkeypatch):
+    """Sittings of a two-question exam with the database, Graph RAG and the model stood in: the stored runs."""
     runs: list[dict] = []
 
     async def ensure(db, d, fresh, kind):
-        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": questions}
+        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": QUESTIONS}
 
     async def find_docs(db, d, type_, fields=(), where="", order="", limit=100, **params):
         by = None if "answerer IS NULL" in where else params["answerer"]
@@ -183,10 +185,16 @@ async def test_each_answerer_sits_the_same_exam_and_keeps_its_own_series(monkeyp
     monkeypatch.setattr(exam.kgdb, "insert_doc", insert_doc)
     monkeypatch.setattr(exam.kgdb, "domain_stats", domain_stats)
     monkeypatch.setattr(exam.kg, "query", query)
-    monkeypatch.setitem(exam.ANSWERERS, "pages", _Pages())
     monkeypatch.setattr(exam, "Agent", _Agent)
     _Agent.prompts = []
-    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in questions}
+    return runs
+
+
+async def test_each_answerer_sits_the_same_exam_and_keeps_its_own_series(monkeypatch, sittings):
+    """The graph is one answerer: another sits the same questions, graded the same way, and its sittings never stand
+    in the graph's scores, the briefing, or the verdicts the graph's next sitting keeps."""
+    monkeypatch.setitem(exam.ANSWERERS, "pages", _Pages())
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in QUESTIONS}
 
     graph = await exam.take(None, "d")
     pages = await exam.take(None, "d", by="pages")
@@ -205,6 +213,32 @@ async def test_each_answerer_sits_the_same_exam_and_keeps_its_own_series(monkeyp
     assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]
     assert (await exam.latest(None, "d", by="pages"))["uid"] == pages["uid"]
     assert "100/100 (was 100)" in await exam.line(None, "d")
+
+
+async def test_the_model_alone_sits_the_exam_shown_nothing_and_is_graded_as_it_answers(monkeypatch, sittings):
+    """Closed book: no graph, no citations — the model answers from what it knows, the same grader grades it. Its
+    next sitting keeps its verdicts; a new answer it writes is graded the way the same answer was before."""
+    async def no_graph(*a):
+        raise AssertionError("the model alone never reads the graph")
+    monkeypatch.setattr(exam.kg, "query", no_graph)
+    _Agent.verdicts = {QUESTIONS[0]["question"]: Verdict(points=2, answer="An antibody against amyloid."),
+                       QUESTIONS[1]["question"]: Verdict(points=0, answer="I don't know.")}
+
+    run = await exam.take(None, "d", by="closed_book")
+    assert run["answerer"] == "closed_book" and (run["score"], run["answered"], run["open"]) == (50, 1, 1)
+    assert [x["answer"] for x in run["items"]] == ["An antibody against amyloid.", "I don't know."]
+    assert all(x["facts"] == [] and x["grader"] == exam.GRADER for x in run["items"])
+    asked = [p for system, p in _Agent.prompts if system == exam.CLOSED]
+    assert asked == [f"QUESTION: {q['question']}" for q in QUESTIONS]          # shown nothing but the question
+    assert sum(system == exam.COMPARE for system, _ in _Agent.prompts) == 2    # both graded, citing nothing
+    assert await exam.history(None, "d") == []                                # never the graph's series
+
+    _Agent.prompts = []
+    assert (await exam.take(None, "d", by="closed_book"))["score"] == 50 and _Agent.prompts == []
+    # A new prompt is asked again; the same answer keeps its grade (nothing graded anew).
+    monkeypatch.setattr(exam.ClosedBook, "prompt", exam.CLOSED + " Be brief.")
+    again = await exam.take(None, "d", by="closed_book")
+    assert again["score"] == 50 and {system for system, _ in _Agent.prompts} == {exam.CLOSED + " Be brief."}
 
 
 @pytest.fixture
