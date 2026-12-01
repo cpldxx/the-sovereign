@@ -953,8 +953,13 @@ def _closest(hits: list[list[dict]], k: int) -> list[dict]:
     return sorted(best.values(), key=lambda h: -h["similarity"])[:k]
 
 
+async def search_vectors(db: ArcadeDB, domain: str, question: str) -> list[list[float]]:
+    """What a question is searched by, embedded: itself, its English and a passage that would answer it."""
+    return await embed([question, *await _search_texts(db, domain, question)])
+
+
 async def _query(db: ArcadeDB, domain: str, question: str, k: int, empty: dict) -> dict:
-    vectors = await embed([question, *await _search_texts(db, domain, question)])
+    vectors = await search_vectors(db, domain, question)
     entities = _closest([await kgdb.search_entities(db, domain, v, k) for v in vectors], k)
     hit_facts = _closest([await kgdb.search_facts(db, domain, v, k) for v in vectors], k)
     seeds = {e["uid"] for e in entities} | {u for f in hit_facts for u in (f["source_uid"], f["target_uid"])}

@@ -241,6 +241,49 @@ async def test_the_model_alone_sits_the_exam_shown_nothing_and_is_graded_as_it_a
     assert again["score"] == 50 and {system for system, _ in _Agent.prompts} == {exam.CLOSED + " Be brief."}
 
 
+async def test_plain_rag_is_shown_the_closest_passages_up_to_the_graphs_characters(monkeypatch, sittings):
+    """Plain RAG over the same pages: its pages are cut before the sitting, each question searched by the graph's own
+    search texts, and shown passages up to as many characters as the graph's facts for it — none where the graph has
+    none. Graded by the same grader, in a series of its own."""
+    fact = "Leqembi is an antibody that slowed decline by 27%."
+    passage = {"uid": "ep1:p0", "episode": "ep1", "text": "Leqembi is an antibody against amyloid beta. It slowed "
+                                                           "decline by 27% in Clarity AD.", "similarity": 0.8}
+    prepared, searched = [], []
+
+    async def query(db, d, question, k):
+        return {"facts": [{"uid": "f1", "fact": fact}] if question.startswith("What kind") else []}
+
+    async def index(db, d):
+        prepared.append(d)
+
+    async def search_vectors(db, d, question):
+        searched.append(question)
+        return [[1.0], [0.5]]
+
+    async def search_passages(db, d, vector, k):
+        return [passage]
+    monkeypatch.setattr(exam.kg, "query", query)
+    monkeypatch.setattr(exam.passages, "index", index)
+    monkeypatch.setattr(exam.passages.kg, "search_vectors", search_vectors)
+    monkeypatch.setattr(exam.passages.kgdb, "search_passages", search_passages)
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="An antibody.", facts=[1]) for q in QUESTIONS}
+
+    run = await exam.take(None, "d", by="plain_rag")
+    assert prepared == ["d"] and searched == [QUESTIONS[0]["question"]]
+    shown = [p for system, p in _Agent.prompts if system == exam.RAG]
+    assert shown == [f"QUESTION: {QUESTIONS[0]['question']}\n\nPASSAGES:\n[1] Leqembi is an antibody against amyloid "
+                     "beta. It"]                                  # 50 characters, as many as the graph's fact
+    assert run["answerer"] == "plain_rag" and (run["score"], run["answered"], run["open"]) == (50, 1, 1)
+    assert run["items"][0]["facts"] == ["ep1:p0"] and run["items"][0]["sources"] == 1
+    assert run["items"][1]["answer"] == exam.PLAIN_RAG.nothing
+    assert {x["grader"] for x in run["items"]} == {exam.GRADER}
+    assert await exam.history(None, "d") == [] and [h["score"] for h in await exam.history(None, "d", by="plain_rag")] \
+        == [50]
+    # The same passages next time: the verdict is kept, nothing asked.
+    _Agent.prompts = []
+    assert (await exam.take(None, "d", by="plain_rag"))["score"] == 50 and _Agent.prompts == []
+
+
 @pytest.fixture
 def domain(scratch, monkeypatch):
     monkeypatch.setattr(charter.registry, "load_domain", lambda d: {"config": {"description": "Alzheimer's"}})

@@ -90,6 +90,10 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   At each sitting the examiner writes the graph's answer from the facts Graph RAG returns — without seeing the reference,
   so it can't leak in — then grades that answer against the reference apart (2 / 1 / 0) and flags a contradiction. Briefing › Growth shows the score over time, each core question's state and
   every question with what its source says and what the graph says; the open ones are the next cycle's first research.
+  Baselines sit the same exam, graded by the same grader, each in a series of its own: the model alone (closed book,
+  shown nothing), and plain RAG over the same stored pages (cut into passages and embedded when it sits — the pages
+  read since, each time — and shown the passages closest to each question, up to as many characters as the graph's
+  facts for it). The graph's score above theirs is what it adds.
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
   write and grade it. (Methods: roundtrip-consistent question generation, Alberti et al. 2019; premise verification
   against retrieved evidence, EMNLP 2025; claim-level checking as in DeepMind's SAFE; answering in isolation as in

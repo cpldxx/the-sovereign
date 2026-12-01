@@ -28,7 +28,8 @@
            practice is weakest — and the exam's next sitting shows whether the graph learned the subject
     who    the graph is one answerer (Answerer): answerers without it sit the same questions, graded by the same grader,
            so a score says what the graph adds (docs/roadmap.md, Phase I · I2) — the model alone (closed book), shown
-           nothing, says what it knew already. Each answerer's sittings are a series of their own; the scores, the
+           nothing, says what it knew already; plain RAG, shown passages of the same pages up to the characters of the
+           graph's facts, what the pages alone give. Each answerer's sittings are a series of their own; the scores, the
            briefing and research's gaps read only the graph's
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
@@ -51,7 +52,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from agents.validator import validate
-from core import activity, auth, charter, kg, near, sources
+from core import activity, auth, charter, kg, near, passages, sources
 from core import database as kgdb
 from core.database import ArcadeDB, now
 from core.llm import model_for, model_settings
@@ -185,6 +186,9 @@ class Answerer:
     nothing = ""
     cites = True
 
+    async def prepare(self, db: ArcadeDB, domain: str) -> None:
+        """Before a sitting: what the answerer needs ready (an index of the pages)."""
+
     async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
         raise NotImplementedError
 
@@ -221,8 +225,34 @@ class ClosedBook(Answerer):
         return ""
 
 
-GRAPH, CLOSED_BOOK = Graph(), ClosedBook()
-ANSWERERS: dict[str, Answerer] = {who.name: who for who in (GRAPH, CLOSED_BOOK)}
+RAG = """Answer the question from the numbered PASSAGES only — pieces of stored source pages; nothing from your own
+memory. One or two sentences, citing the passages the answer rests on by their numbers in brackets, like [2][5]. If the
+passages don't answer it, say what is missing and cite nothing. Write in the question's language."""
+
+
+class PlainRAG(Answerer):
+    """Plain RAG over the pages the graph was built from (core/passages.py): the passages closest to the question,
+    searched by the same texts as the graph, up to as many characters as the graph's facts for that question —
+    token-matched (Han et al. 2025, arXiv 2502.11371). The graph's score above it is what its structure adds. A question
+    the graph shows nothing on gets nothing either: equal budgets, even where the pages might have held the answer."""
+    name = "plain_rag"
+    prompt = RAG
+    label = "PASSAGES"
+    nothing = "The stored pages hold nothing on this yet."
+
+    async def prepare(self, db: ArcadeDB, domain: str) -> None:
+        await passages.index(db, domain)
+
+    async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
+        budget = sum(len(GRAPH.text(f)) for f in await GRAPH.context(db, domain, q))
+        return await passages.search(db, domain, q["question"], budget)
+
+    def text(self, item: dict) -> str:
+        return item["text"]
+
+
+GRAPH, CLOSED_BOOK, PLAIN_RAG = Graph(), ClosedBook(), PlainRAG()
+ANSWERERS: dict[str, Answerer] = {who.name: who for who in (GRAPH, CLOSED_BOOK, PLAIN_RAG)}
 
 
 def answerer(name: str) -> Answerer:
@@ -601,6 +631,7 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
     started = time.monotonic()
     try:
         exam = await ensure(db, domain, fresh, kind)
+        await who.prepare(db, domain)
         last = await latest(db, domain, kind, who.name)
         before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
         memo = await _grades(db, domain, kind, who=who)

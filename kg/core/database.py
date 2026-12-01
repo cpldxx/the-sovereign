@@ -7,8 +7,11 @@ One ArcadeDB database per domain:
                           uid, fact, sources, evidence, disbelief, embedding, created_at, updated_at,
                           invalid_at, invalid_reason
     (:Episode)   memory   uid, source, title, content, content_status, content_hash, status, error, created_at,
-                          sketch, shingles (near-duplicate sketch, core/near.py)
+                          sketch, shingles (near-duplicate sketch, core/near.py), passages (how many it was cut into)
     (:Episode)-[:MENTIONS]->(:Entity)
+    (:RagPassage) a piece of a page for plain RAG, the exam's baseline (core/passages.py): uid, episode, text,
+                  embedding. Not "Passage": every type name here is barred as a relation, and an ontology might
+                  have one called that
     ReviewItem (document) uid, kind, status, summary, payload (JSON), created_at, resolved_at, resolution
     Report     (document) uid, kind, period_start, period_end, created_at, headline, briefing, spoken,
                           stats (JSON), digest (JSON)
@@ -92,6 +95,11 @@ CREATE PROPERTY SearchText.uid IF NOT EXISTS STRING;
 CREATE INDEX IF NOT EXISTS ON SearchText (uid) UNIQUE;
 CREATE PROPERTY SearchText.key IF NOT EXISTS STRING;
 CREATE INDEX IF NOT EXISTS ON SearchText (key) NOTUNIQUE;
+CREATE VERTEX TYPE RagPassage IF NOT EXISTS;
+CREATE PROPERTY RagPassage.uid IF NOT EXISTS STRING;
+CREATE INDEX IF NOT EXISTS ON RagPassage (uid) UNIQUE;
+CREATE PROPERTY RagPassage.episode IF NOT EXISTS STRING;
+CREATE INDEX IF NOT EXISTS ON RagPassage (episode) NOTUNIQUE;
 """
 # Relation names that would collide with the schema's own types: every type above (2026-10-14: the list had been
 # written by hand and missed Thread, Message, Setting, ChatTurn — a relation "message" would have been a document).
@@ -102,6 +110,11 @@ _RESERVED = {t.lower() for t in re.findall(r"CREATE (?:VERTEX|EDGE|DOCUMENT) TYP
 _ENTITY_VECTOR = """
 CREATE PROPERTY Entity.embedding IF NOT EXISTS ARRAY_OF_FLOATS;
 CREATE INDEX IF NOT EXISTS ON Entity (embedding) LSM_VECTOR METADATA {{dimensions: {dims}, similarity: 'COSINE'}};
+"""
+PASSAGE_INDEX = "RagPassage[embedding]"
+_PASSAGE_VECTOR = """
+CREATE PROPERTY RagPassage.embedding IF NOT EXISTS ARRAY_OF_FLOATS;
+CREATE INDEX IF NOT EXISTS ON RagPassage (embedding) LSM_VECTOR METADATA {{dimensions: {dims}, similarity: 'COSINE'}};
 """
 _RELATION = """
 CREATE EDGE TYPE `{rel}` IF NOT EXISTS EXTENDS Fact;
@@ -260,6 +273,12 @@ async def _ensure_entity_index(db: ArcadeDB, domain: str, dims: int) -> None:
         db._indexed.add((domain, "Entity"))
 
 
+async def _ensure_passage_index(db: ArcadeDB, domain: str, dims: int) -> None:
+    if (domain, "RagPassage") not in db._indexed:
+        await db.command(domain, "sqlscript", _PASSAGE_VECTOR.format(dims=dims))
+        db._indexed.add((domain, "RagPassage"))
+
+
 async def _ensure_relation(db: ArcadeDB, domain: str, rel: str, dims: int) -> None:
     if (domain, rel) not in db._indexed:
         await db.command(domain, "sqlscript", _RELATION.format(rel=rel, dims=dims))
@@ -304,6 +323,36 @@ async def episode_texts(db: ArcadeDB, domain: str, uids: list[str]) -> list[dict
 async def set_episode_sketch(db: ArcadeDB, domain: str, uid: str, sketch: dict) -> None:
     await db.cypher(domain, "MATCH (ep:Episode {uid: $uid}) SET ep.sketch = $s, ep.shingles = $n",
                     uid=uid, s=sketch["sketch"], n=sketch["shingles"])
+
+
+async def pages_to_cut(db: ArcadeDB, domain: str) -> list[str]:
+    """The pages the graph has read (done episodes, as in kg.known_sources) not cut into passages yet."""
+    rows = await db.cypher(domain, "MATCH (ep:Episode) RETURN ep.uid AS uid, ep.status AS status, "
+                                   "ep.passages AS passages")
+    return [r["uid"] for r in rows if r.get("status") in (None, "done") and r.get("passages") is None]
+
+
+async def set_passages(db: ArcadeDB, domain: str, episode: str, passages: list[dict]) -> None:
+    """A page's passages ({uid, text, embedding}), replacing any it has: a cut that died half-way is made again whole.
+    The page then counts as cut (`passages`: how many), even with none."""
+    await db.cypher(domain, "MATCH (p:RagPassage {episode: $ep}) DELETE p", ep=episode)
+    if passages:
+        await _ensure_passage_index(db, domain, len(passages[0]["embedding"]))
+    for p in passages:
+        await db.cypher(domain, "CREATE (p:RagPassage) SET p += $props", props={**p, "episode": episode})
+    await db.cypher(domain, "MATCH (ep:Episode {uid: $uid}) SET ep.passages = $n", uid=episode, n=len(passages))
+
+
+async def search_passages(db: ArcadeDB, domain: str, vector: list[float], k: int) -> list[dict]:
+    """Nearest passages by embedding: {uid, episode, text, similarity}."""
+    if (domain, "RagPassage") not in db._indexed:
+        if not await db.sql(domain, "SELECT name FROM schema:indexes WHERE name = :n", n=PASSAGE_INDEX):
+            return []
+        db._indexed.add((domain, "RagPassage"))
+    rows = await db.sql(domain, "SELECT uid, episode, `text`, distance "
+                                "FROM (SELECT expand(vector.neighbors(:i, :v, :k)))", i=PASSAGE_INDEX, v=vector, k=k)
+    return [{"uid": r["uid"], "episode": r["episode"], "text": r["text"], "similarity": round(1 - r["distance"], 4)}
+            for r in rows]
 
 
 async def set_episode_status(db: ArcadeDB, domain: str, uid: str, status: str, error: str | None = None) -> None:
