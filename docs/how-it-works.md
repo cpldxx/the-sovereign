@@ -91,9 +91,12 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   so it can't leak in — then grades that answer against the reference apart (2 / 1 / 0) and flags a contradiction. Briefing › Growth shows the score over time, each core question's state and
   every question with what its source says and what the graph says; the open ones are the next cycle's first research.
   Baselines sit the same exam, graded by the same grader, each in a series of its own: the model alone (closed book,
-  shown nothing), and plain RAG over the same stored pages (cut into passages and embedded when it sits — the pages
+  shown nothing), plain RAG over the same stored pages (cut into passages and embedded when it sits — the pages
   read since, each time — and shown the passages closest to each question, up to as many characters as the graph's
-  facts for it). The graph's score above theirs is what it adds.
+  facts for it), and live search (each question searched on the web as it is asked, the first readable pages read and
+  their closest passages shown, up to a fixed 4,000 characters; never an exam source or a copy of one, and a search the
+  engines refuse, or whose pages none could be read, is not graded). Each answer records how many characters it was
+  shown. The graph's score above theirs is what it adds.
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
   write and grade it. (Methods: roundtrip-consistent question generation, Alberti et al. 2019; premise verification
   against retrieved evidence, EMNLP 2025; claim-level checking as in DeepMind's SAFE; answering in isolation as in

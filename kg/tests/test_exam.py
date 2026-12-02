@@ -284,6 +284,78 @@ async def test_plain_rag_is_shown_the_closest_passages_up_to_the_graphs_characte
     assert (await exam.take(None, "d", by="plain_rag"))["score"] == 50 and _Agent.prompts == []
 
 
+async def test_live_search_reads_the_web_when_asked_but_never_an_exam_source_or_a_copy(monkeypatch, sittings):
+    """Live search, no graph: each question searched on the web as it is asked, the first readable pages read and
+    their closest passages shown, up to a fixed budget. An exam source is never read — under its own address, where a
+    redirect lands, or copied under another — and a search the engines refused is not graded, not scored nothing."""
+    article = " ".join(f"In cohort {i} lecanemab slowed decline by {i % 30} percent over 18 months." for i in range(80))
+    clinic = "Leqembi is an antibody against amyloid beta.\n\n" + " ".join(
+        f"Visiting hours on day {i} run from nine to five." for i in range(40))
+    sites = {"https://mirror.example/leqembi": f"Health News\n{article}",         # a copy of the exam's source
+             "https://short.example/x": "https://short.example/x", "https://clinic.example/leqembi": clinic}
+    fetched, real = [], httpx.AsyncClient
+
+    async def no_graph(*a):
+        raise AssertionError("live search never reads the graph")
+
+    async def held_sketches(db, d):
+        return {FDA: exam._sketch({"markdown": article})}
+
+    def search(request):    # research's /search: q1 finds pages; q2 finds nothing while engines refuse
+        if request.url.params["q"] == QUESTIONS[0]["question"]:
+            urls = [f"{FDA}#top", "https://gone.example/a", *sites, "https://late.example/b"]
+            return httpx.Response(200, json={"results": [{"url": u, "title": "", "snippet": ""} for u in urls]})
+        return httpx.Response(200, json={"results": [], "unresponsive": ["duckduckgo"]})
+
+    async def fetch(url):
+        fetched.append(url)
+        if url not in sites:
+            raise httpx.ConnectError("unreachable")
+        if url == "https://short.example/x":                                   # redirects to the exam's source
+            return {"url": FDA, "status": "ok", "markdown": clinic}
+        return {"url": url, "status": "ok", "markdown": sites[url]}
+
+    async def embed(texts):
+        return [[1.0, 0.0] if "antibody" in t else [0.0, 1.0] for t in texts]
+
+    async def search_vectors(db, d, question):
+        return [[1.0, 0.0]]
+    monkeypatch.setattr(exam.kg, "query", no_graph)
+    monkeypatch.setattr(exam, "held_sketches", held_sketches)
+    monkeypatch.setattr(exam.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(search), **kw))
+    monkeypatch.setattr(exam, "_fetch", fetch)
+    monkeypatch.setattr(exam.passages, "embed", embed)
+    monkeypatch.setattr(exam.kg, "search_vectors", search_vectors)
+    monkeypatch.setattr(exam, "SEARCH_PAGES", 1)
+    monkeypatch.setattr(exam, "SEARCH_CHARS", 44)
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="An antibody.", facts=[1]) for q in QUESTIONS}
+
+    run = await exam.take(None, "d", by="live_search")
+    # The source itself never fetched, nor anything after the page it needed; the copy and the redirect left out.
+    assert fetched == ["https://gone.example/a", *sites]
+    shown = [p for system, p in _Agent.prompts if system == exam.LIVE]
+    assert shown == [f"QUESTION: {QUESTIONS[0]['question']}\n\nPASSAGES:\n[1] Leqembi is an antibody against amyloid "
+                     "beta."]
+    assert run["answerer"] == "live_search" and run["score"] == 50
+    first, second = run["items"]
+    assert first["facts"] == ["https://clinic.example/leqembi#p0"] and first["sources"] == 1 and first["shown"] == 44
+    assert second["answer"] == "Not graded (SearchDown)" and second["evidence"] == ""
+    assert await exam.history(None, "d") == []
+
+    async def web(question):
+        return [{"url": u} for u in question.split()]
+    monkeypatch.setattr(exam, "_web", web)
+    monkeypatch.setattr(exam, "SEARCH_PAGES", 2)
+    # No page found could be read (the crawler down): not graded, never the web's "nothing".
+    with pytest.raises(exam.SearchDown):
+        await exam.LIVE_SEARCH.context(None, "d", {"question": "https://gone.example/a https://gone.example/b"})
+    # The same page under a fragment is read once; the next result takes the second place.
+    fetched.clear()
+    two = "https://clinic.example/leqembi https://clinic.example/leqembi#top https://mirror.example/leqembi"
+    await exam.LIVE_SEARCH.context(None, "d", {"question": two})
+    assert fetched == ["https://clinic.example/leqembi", "https://mirror.example/leqembi"]
+
+
 @pytest.fixture
 def domain(scratch, monkeypatch):
     monkeypatch.setattr(charter.registry, "load_domain", lambda d: {"config": {"description": "Alzheimer's"}})

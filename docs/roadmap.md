@@ -65,7 +65,7 @@ running the lab, labeling, or a decision.
 - [x] Exam answerers are pluggable; the graph is one of them (2026-11-28)
 - [x] Closed book: the model alone (2026-11-29)
 - [x] Plain RAG over the stored pages, with the same token budget as the graph's context (2026-12-01)
-- [ ] Live search at question time, without the graph
+- [x] Live search at question time, without the graph (2026-12-02)
 - [ ] One-shot deep research reports on the same topic
 - [ ] One command runs every answerer on a sitting and writes the comparison
 - [ ] *(owner)* Run it on a real domain; the results go under Measured

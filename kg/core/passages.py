@@ -6,8 +6,10 @@ beside the graph (core/exam.py; docs/roadmap.md, Phase I · I2): what the graph'
     index   lazily, at a sitting: the pages read since the last one are cut (embedded in batches). Ingest is untouched
     search  the passages closest to a question, searched by the same texts as the graph (kg.search_vectors), closest
             first, up to a budget of characters: the last one is cut to fit
+    rank    the same for pages read just now and never stored (the exam's live search)
 """
 
+import math
 import re
 
 from core import activity, kg
@@ -76,6 +78,19 @@ def fill(hits: list[list[dict]], budget: int) -> list[dict]:
         if left <= 0 or text != h["text"]:
             break
     return shown
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
+
+
+async def rank(vectors: list[list[float]], pieces: list[dict]) -> list[list[dict]]:
+    """Passages that are not stored (pages read just now: {uid, episode, text}) embedded, and per search vector each
+    with its similarity to it, as search_passages gives stored ones — for fill()."""
+    texts = [p["text"] for p in pieces]
+    embedded = [v for k in range(0, len(texts), BATCH) for v in await embed(texts[k:k + BATCH])]
+    return [[{**p, "similarity": round(_cosine(v, e), 4)} for p, e in zip(pieces, embedded)] for v in vectors]
 
 
 async def search(db: ArcadeDB, domain: str, question: str, budget: int) -> list[dict]:

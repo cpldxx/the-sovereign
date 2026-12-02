@@ -29,8 +29,10 @@
     who    the graph is one answerer (Answerer): answerers without it sit the same questions, graded by the same grader,
            so a score says what the graph adds (docs/roadmap.md, Phase I · I2) — the model alone (closed book), shown
            nothing, says what it knew already; plain RAG, shown passages of the same pages up to the characters of the
-           graph's facts, what the pages alone give. Each answerer's sittings are a series of their own; the scores, the
-           briefing and research's gaps read only the graph's
+           graph's facts, what the pages alone give; live search, shown passages of web pages a search for the question
+           finds when it is asked (never the exam's sources or copies of them), what looking it up gives. Each item
+           records the characters its answerer was shown. Each answerer's sittings are a series of their own; the
+           scores, the briefing and research's gaps read only the graph's
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches";
@@ -44,7 +46,7 @@ import os
 import re
 import time
 from datetime import date
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
 
 import httpx
 from pydantic import BaseModel, Field
@@ -70,6 +72,9 @@ TRUSTED = 0.5         # the Validator's reliability a kept question needs
 ANSWERED, PARTIAL = 75, 25
 GROUNDED = 2          # the exam format: 2 = written from sources with reference answers (older exams are set again)
 TIERS = ("basic", "working", "deep")
+SEARCH_PAGES = 3      # pages live search reads per question
+SEARCH_TRIED = 6      # search results it tries, in the engines' order, to read them
+SEARCH_CHARS = 4000   # characters of their passages it is shown
 KINDS = {"exam": "exam", "practice": "exam_practice"}   # set → its Setting key
 SKETCHES = "exam_sketches"   # Setting key: {source url: its near-duplicate sketch} for both sets (held_sketches)
 RUN_JSON = ("items", "cores", "graph")
@@ -251,8 +256,80 @@ class PlainRAG(Answerer):
         return item["text"]
 
 
-GRAPH, CLOSED_BOOK, PLAIN_RAG = Graph(), ClosedBook(), PlainRAG()
-ANSWERERS: dict[str, Answerer] = {who.name: who for who in (GRAPH, CLOSED_BOOK, PLAIN_RAG)}
+LIVE = """Answer the question from the numbered PASSAGES only — pieces of web pages a search for it found just now;
+nothing from your own memory. One or two sentences, citing the passages the answer rests on by their numbers in
+brackets, like [2][5]. If the passages don't answer it, say what is missing and cite nothing. Write in the question's
+language."""
+
+
+class SearchDown(RuntimeError):
+    """The web search gave nothing while its engines were not answering: no answer from the web, not graded."""
+
+
+class LiveSearch(Answerer):
+    """A web search when the question is asked, without the graph — search results put in the prompt, as FreshPrompt
+    does (Vu et al. 2023, arXiv 2310.03214): the question searched (research's paced search; robots.txt respected),
+    the first SEARCH_PAGES readable results read, and their passages closest to it shown, up to SEARCH_CHARS — a fixed
+    budget: no graph stands behind it to match. Never an exam source, nor a copy of one under another address (the
+    held-out sketches): the reference answer is on that page. The graph's score above it is what learning ahead adds
+    over looking it up when asked."""
+    name = "live_search"
+    prompt = LIVE
+    label = "PASSAGES"
+    nothing = "A web search found no readable page on this."
+
+    def __init__(self) -> None:
+        self._held: dict[str, dict[str, dict]] = {}   # per domain, read at each sitting
+
+    async def prepare(self, db: ArcadeDB, domain: str) -> None:
+        self._held[domain] = await held_sketches(db, domain)
+
+    async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
+        held = self._held.get(domain)
+        if held is None:
+            held = self._held[domain] = await held_sketches(db, domain)
+        pages: list[dict] = []
+        seen: set[str] = set()
+        tried = failed = 0
+        for r in (await _web(q["question"]))[:SEARCH_TRIED]:
+            if len(pages) >= SEARCH_PAGES:
+                break
+            url = urldefrag(r["url"]).url
+            if url in held or url in seen:
+                continue
+            seen.add(url)
+            tried += 1
+            try:
+                page = await _fetch(r["url"])
+            except (httpx.HTTPError, ValueError):
+                page = {"status": "failed"}
+            if page.get("status") == "failed":
+                failed += 1
+                continue
+            address = urldefrag(page.get("url") or r["url"]).url   # where it landed, after redirects
+            if len(page.get("markdown") or "") < MIN_PAGE or address in {p["url"] for p in pages}:
+                continue
+            if copy := address if address in held else near.copy_in(_sketch(page), held):
+                print(f"[Exam] {domain}: live search left out {r['url']} — {copy} is held out", flush=True)
+                continue
+            pages.append({**page, "url": address})
+        if tried and failed == tried:
+            # Not one result could be read: the crawler or the research service is likely down — no answer from the
+            # web either, so not graded (a sitting of such zeros would stand as a measurement).
+            raise SearchDown(f"none of the {tried} pages found could be read")
+        pieces = [{"uid": f"{p['url']}#p{n}", "episode": p["url"], "text": t}
+                  for p in pages for n, t in enumerate(passages.cut(p["markdown"]))]
+        if not pieces:
+            return []
+        vectors = await kg.search_vectors(db, domain, q["question"])
+        return passages.fill(await passages.rank(vectors, pieces), SEARCH_CHARS)
+
+    def text(self, item: dict) -> str:
+        return item["text"]
+
+
+GRAPH, CLOSED_BOOK, PLAIN_RAG, LIVE_SEARCH = Graph(), ClosedBook(), PlainRAG(), LiveSearch()
+ANSWERERS: dict[str, Answerer] = {who.name: who for who in (GRAPH, CLOSED_BOOK, PLAIN_RAG, LIVE_SEARCH)}
 
 
 def answerer(name: str) -> Answerer:
@@ -314,6 +391,18 @@ async def _search(query: str) -> list[dict]:
         r = await client.get("/search", params={"q": query, "limit": 8})
     r.raise_for_status()
     return r.json().get("results", [])
+
+
+async def _web(query: str) -> list[dict]:
+    """Web results for a question now (live search). None while engines refuse (rate limits, CAPTCHAs) is not the
+    web's answer: SearchDown, and the question is not graded."""
+    async with httpx.AsyncClient(base_url=RESEARCH_URL, timeout=60, headers=auth.headers()) as client:
+        r = await client.get("/search", params={"q": query, "limit": 8})
+    r.raise_for_status()
+    body = r.json()
+    if not body.get("results") and body.get("unresponsive"):
+        raise SearchDown(f"no results, engines not answering: {', '.join(body['unresponsive'])}")
+    return body.get("results", [])
 
 
 async def _papers(query: str) -> list[dict]:
@@ -663,7 +752,7 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
                           "conflict": v.conflict, "answer": v.answer.strip(), "facts": [f["uid"] for f in cited],
                           "sources": len({s for f in cited for s in f.get("sources") or []}),
                           "well_sourced": any((f.get("evidence") or 0) >= 2 for f in cited), "evidence": evidence,
-                          "grader": GRADER})
+                          "shown": sum(len(who.text(f)) for f in found), "grader": GRADER})
         if (ungraded := sum(not x["evidence"] for x in items)) * 2 > len(items):
             raise ExamError(f"{ungraded} of {len(items)} questions could not be graded — the sitting is called off, "
                             "not scored")

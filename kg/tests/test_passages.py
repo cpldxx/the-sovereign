@@ -68,6 +68,17 @@ async def test_only_pages_not_cut_yet_are_cut_and_embedded_in_batches(monkeypatc
     assert stored["ep2"] == []                    # an empty page counts as cut, with no passage
 
 
+async def test_passages_of_pages_read_just_now_are_ranked_like_stored_ones(monkeypatch):
+    async def embed(texts):
+        return [[1.0, 0.0] if "antibody" in t else [0.0, 2.0] for t in texts]
+    monkeypatch.setattr(passages, "embed", embed)
+    pieces = [{"uid": "u#p0", "episode": "u", "text": "Lecanemab is an antibody."},
+              {"uid": "u#p1", "episode": "u", "text": "Visiting hours run from nine to five."}]
+    ranked = await passages.rank([[2.0, 0.0], [1.0, 1.0], [0.0, 0.0]], pieces)   # one hit list per search vector
+    assert [[p["similarity"] for p in hits] for hits in ranked] == [[1.0, 0.0], [0.7071, 0.7071], [0.0, 0.0]]
+    assert [p["uid"] for p in passages.fill(ranked, 100)] == ["u#p0", "u#p1"]
+
+
 async def test_a_question_the_graph_shows_nothing_on_is_shown_no_passage(monkeypatch):
     async def never(*a):
         raise AssertionError("no budget, no search")
