@@ -458,6 +458,15 @@ async def held_sketches(db: ArcadeDB, domain: str) -> dict[str, dict]:
     return {u: sketches.get(u) or {} for u in sorted(held)}
 
 
+async def held_copy(db: ArcadeDB, domain: str, url: str, text: str) -> str | None:
+    """The exam or practice source a page is, or is a copy of under another address — else None. For pages read but
+    never ingested, where ingest can't refuse them: a one-shot report (research's "report" runs) must not rest on one."""
+    held = await held_sketches(db, domain)
+    if not held:
+        return None
+    return kg.held_copy(url, await asyncio.to_thread(kg._sketch, text.strip()), held)
+
+
 def _sketch(page: dict) -> dict:
     """A page's sketch as the examiner reads it (core/near.py): what a copy of it is found by."""
     return near.sketch(kg.readable(page["markdown"][:SOURCE_CHARS]))

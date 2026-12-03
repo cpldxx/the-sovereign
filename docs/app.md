@@ -12,7 +12,7 @@ Left — what the team is doing:
   lists the hand-offs with live counts of agents working, tasks queued and hand-offs per minute
   (`GET /domains/{domain}/activity`, polled). **Click a teammate** (any station opens Learning) for who it is, what it is doing and its conversations
   with the Head (tasks, questions, answers, reports, the Head's decisions); the Researcher also shows its runs —
-  bootstrap, "what's new" and missions, each with the pages read, what each added and the report; the Head shows
+  bootstrap, "what's new", missions and baseline reports, each with the pages read, what each added and the report; the Head shows
   every conversation.
 - **Knowledge graph** (a tab of the main view, drawn only while open) — the 300 most connected entities by default
   (1000 / all to choose; `GET /graph/{domain}?limit=&include=`), plus whatever the Head just talked about. It is

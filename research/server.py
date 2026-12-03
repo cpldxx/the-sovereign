@@ -256,7 +256,7 @@ app.add_middleware(CORSMiddleware, allow_origins=auth.ORIGINS, allow_credentials
 
 
 class ResearchRequest(BaseModel):
-    mode: Literal["bootstrap", "update", "mission"] = "update"
+    mode: Literal["bootstrap", "update", "mission", "report"] = "update"
     question: str = ""
 
 
@@ -295,7 +295,8 @@ async def kickoff(domain: str, request: Kickoff):
 @app.post("/domains/{domain}/research")
 async def research(domain: str, request: ResearchRequest):
     """Queue a research job. bootstrap: broad first research + ontology from real sources;
-    update: what's new since the last runs; mission: answer `question`."""
+    update: what's new since the last runs; mission: answer `question`; report: a one-shot deep research report on
+    the domain, never ingested — the baseline the exam compares the graph with."""
     if request.mode == "mission" and not request.question.strip():
         raise HTTPException(status_code=422, detail="A mission needs a question")
     async with httpx.AsyncClient(base_url=KG_URL, headers=auth.headers(domain), timeout=10) as kg:

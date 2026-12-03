@@ -62,7 +62,8 @@ async def _refresh(db: ArcadeDB, domain: str, uids: list[str]) -> int:
 
 
 async def _research_runs(domain: str, since: str) -> list[dict] | None:
-    """Research jobs created or finished in the period; None when the research service is unreachable."""
+    """Research jobs created or finished in the period; None when the research service is unreachable. One-shot
+    reports are left out: they are the exam's baseline, none of the domain's learning."""
     try:
         async with httpx.AsyncClient(base_url=RESEARCH_URL, timeout=10, headers=auth.headers(domain)) as client:
             jobs = (await client.get("/jobs", params={"domain": domain, "limit": 100})).json()["jobs"]
@@ -70,7 +71,7 @@ async def _research_runs(domain: str, since: str) -> list[dict] | None:
         return None
     return [
         {k: j.get(k) for k in ("id", "mode", "question", "status", "error", "created_at", "finished_at", "summary")}
-        for j in jobs if j["created_at"] >= since or (j.get("finished_at") or "") >= since
+        for j in jobs if j.get("mode") != "report" and (j["created_at"] >= since or (j.get("finished_at") or "") >= since)
     ]
 
 

@@ -387,7 +387,7 @@ export interface Review {
   resolution?: string;
 }
 
-export type ResearchMode = 'bootstrap' | 'update' | 'mission';
+export type ResearchMode = 'bootstrap' | 'update' | 'mission' | 'report';
 
 export interface ResearchPage {
   url: string;

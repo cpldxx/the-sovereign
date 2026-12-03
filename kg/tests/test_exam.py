@@ -3,6 +3,8 @@ held out from research, graded against reference answers from the graph's facts 
 time — and a practice set from other sources, whose open questions are handed to the learning cycle. The model, the
 web and Graph RAG are stood in; db tests use a throwaway database (conftest.scratch)."""
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -469,6 +471,54 @@ async def test_research_never_reads_a_copy_of_an_exam_source_under_another_addre
     other = " ".join(f"In trial {i} donanemab cleared amyloid in {i % 40} of every 100 patients." for i in range(80))
     assert await kg.ingest(db, d, other, "https://other.example/donanemab", held=held) == {"read": True}  # same subject
     assert await kg.ingest(db, d, reprint, "user_input") == {"read": True}    # only research is held to it
+
+
+async def test_a_one_shot_report_may_read_the_graphs_pages_but_never_an_exam_source_or_a_copy(monkeypatch):
+    """The baseline report (research's "report" runs) starts from nothing, like any deep research tool: the pages the
+    graph has read are open to it, the exam's sources are not — nor copies of them, found by the text of each page it
+    reads, since nothing it reads is ingested (where a copy is refused otherwise)."""
+    from api import entities
+    article = " ".join(f"In cohort {i} lecanemab slowed decline by {i % 30} percent over 18 months." for i in range(80))
+    other = " ".join(f"In trial {i} donanemab cleared amyloid in {i % 40} of every 100 patients." for i in range(80))
+    held = {FDA: exam._sketch({"markdown": article})}
+
+    async def held_sketches(db, d):
+        return held
+
+    async def held_out(db, d):
+        return set(held)
+
+    async def known_sources(db, d, urls):
+        return [FORUM]                                   # the graph has read it
+    monkeypatch.setattr(exam, "held_sketches", held_sketches)
+    monkeypatch.setattr(exam, "held_out", held_out)
+    monkeypatch.setattr(entities.kg, "known_sources", known_sources)
+    monkeypatch.setattr(entities, "load_domain", lambda d: {})
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=None)))
+    urls = [FDA, FORUM, "https://other.example/donanemab"]
+
+    async def known(**kw):
+        return (await entities.known_sources("d", entities.SourcesRequest(urls=urls, **kw), req))["known"]
+
+    async def page(url, text=""):
+        return (await entities.held_copy("d", entities.PageRequest(url=url, text=text), req))["held_out"]
+    assert await known() == [FDA, FORUM]                                      # learning skips both
+    assert await known(held_only=True) == [FDA]                               # a report reads the graph's page
+    assert await page("https://mirror.example/leqembi", f"Health News Today\n{article}\nShare this story") == FDA
+    assert await page(f"{FDA}#top") == FDA                                    # by its address, whatever the text
+    assert await page("https://other.example/donanemab", other) is None       # same subject, another page
+    held.clear()                                                              # no exam set: nothing is held out
+    assert await page(FDA, article) is None
+
+
+async def test_the_briefing_never_counts_a_one_shot_report_as_the_domains_research(monkeypatch):
+    from core import digest
+    jobs = [{"id": "j1", "mode": "update", "status": "done", "created_at": "2026-12-03T01:00:00+00:00"},
+            {"id": "j2", "mode": "report", "status": "done", "created_at": "2026-12-03T02:00:00+00:00"}]
+    real = httpx.AsyncClient
+    monkeypatch.setattr(digest.httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"jobs": jobs})), **kw))
+    assert [j["id"] for j in await digest._research_runs("d", "2026-12-03T00:00:00+00:00")] == ["j1"]
 
 
 @pytest.mark.db

@@ -15,7 +15,7 @@ const STATUS_LABEL: Record<ResearchJob['status'], string> = {
   failed: 'failed',
 };
 
-const MODE_LABEL = { bootstrap: 'bootstrap', update: "what's new", mission: 'mission' } as const;
+const MODE_LABEL = { bootstrap: 'bootstrap', update: "what's new", mission: 'mission', report: 'baseline report' } as const;
 
 function when(iso: string) {
   return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -25,11 +25,11 @@ function duration(seconds: number) {
   return seconds < 90 ? `${Math.round(seconds)}s` : `${Math.round(seconds / 60)}m`;
 }
 
-function PageRow({ page }: { page: ResearchPage }) {
+function PageRow({ page, report }: { page: ResearchPage; report: boolean }) {
   const ing = page.ingest;
   const outcome = page.status === 'failed'
     ? page.error
-    : !ing ? 'not ingested'
+    : !ing ? (report ? 'read for the report' : 'not ingested')
     : ing.error ? `ingest failed: ${ing.error}`
     : ing.skipped ? ing.skipped
     : ing.duplicate ? 'duplicate'
@@ -80,7 +80,13 @@ function JobCard({ job, open, onToggle }: { job: ResearchJob; open: boolean; onT
             <span className="ml-auto font-mono text-[10px] text-faint">{when(j.created_at)}</span>
           </div>
           {j.question && <p className="mt-1 truncate text-[12px] text-ink">{j.question}</p>}
-          {j.status === 'done' && (
+          {j.status === 'done' && j.mode === 'report' && (
+            <p className="mt-1 text-[11px] text-dim">
+              {s.pages_read ?? 0} pages read · a one-shot report, kept out of the graph
+              {s.pages_failed ? ` · ${s.pages_failed} unreadable` : ''}
+            </p>
+          )}
+          {j.status === 'done' && j.mode !== 'report' && (
             <p className="mt-1 text-[11px] text-dim">
               {s.pages_read ?? 0} pages read · +{s.entities_created ?? 0} entities · +{s.facts_created ?? 0} facts
               {s.facts_strengthened ? ` · ${s.facts_strengthened} strengthened` : ''}
@@ -100,7 +106,7 @@ function JobCard({ job, open, onToggle }: { job: ResearchJob; open: boolean; onT
           {detail.pages && detail.pages.length > 0 && (
             <section>
               <h4 className="font-mono text-[10px] tracking-widest text-faint uppercase">Pages ({detail.pages.length})</h4>
-              <ul className="divide-y divide-line">{detail.pages.map(p => <PageRow key={p.url} page={p} />)}</ul>
+              <ul className="divide-y divide-line">{detail.pages.map(p => <PageRow key={p.url} page={p} report={j.mode === 'report'} />)}</ul>
             </section>
           )}
           {detail.report && (

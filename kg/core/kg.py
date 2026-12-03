@@ -231,7 +231,7 @@ async def ingest(
 
     text = raw_text.strip()
     sketch = await asyncio.to_thread(_sketch, text)
-    if held and (copy := address if (address := urldefrag(source).url) in held else near.copy_in(sketch, held)):
+    if held and (copy := held_copy(source, sketch, held)):
         print(f"[Ingest] {domain}: {source} not read — {copy} is held out by the exam", flush=True)
         return {"held_out": copy}
     digest = hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
@@ -678,6 +678,13 @@ async def known_sources(db: ArcadeDB, domain: str, urls: list[str]) -> list[str]
 def _sketch(text: str) -> dict:
     """The near-duplicate sketch of a page as the model reads it (menus and link targets out)."""
     return near.sketch(readable(text))
+
+
+def held_copy(source: str, sketch: dict, held: dict[str, dict]) -> str | None:
+    """The held-out page (`held`: {url: sketch}, core/exam.held_sketches) a page read at `source` is, or is a copy of
+    by its `sketch` — else None."""
+    address = urldefrag(source).url
+    return address if address in held else near.copy_in(sketch, held)
 
 
 async def read_pages(db: ArcadeDB, domain: str) -> dict[str, dict]:

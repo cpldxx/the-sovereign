@@ -216,6 +216,8 @@ async def read(key: str, full_text: bool = True) -> fetch.Page:
         if page.status != "failed" and len(page.markdown) > len(p.abstract) * 2:
             text += f"\n\n## Full text ({p.full_text})\n{page.markdown[:FULL_TEXT_CHARS]}"
     page = fetch.Page(p.url, p.title, text, "full", tier="paper")
+    if refused := await fetch.held_out(page):   # a report run: an exam source's copy (recorded failed there)
+        return fetch.Page(p.url, p.title, "", "failed", refused, tier="paper")
     fetch.record(page)
     return page
 

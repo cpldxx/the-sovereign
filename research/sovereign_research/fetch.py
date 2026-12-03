@@ -72,9 +72,12 @@ class Page:
 @dataclass
 class Capture:
     """Pages opened during one research run (one run at a time: they share the local GPU) — and, for its `domain`,
-    the URLs found that the graph already has."""
+    the URLs found that the graph already has. `report`: a one-shot report, which starts from nothing — the graph's
+    pages are open to it, only the exam's sources and their copies are not (a report run ingests nothing, so the KG
+    checks each page it reads before the agent sees it)."""
     pages: list[Page] = field(default_factory=list)
     domain: str = ""
+    report: bool = False
     known: set[str] = field(default_factory=set)
     checked: set[str] = field(default_factory=set)
 
@@ -130,7 +133,7 @@ async def known(urls: list[str], strict: bool = False) -> set[str]:
     if ask:
         try:
             async with httpx.AsyncClient(base_url=auth.KG_URL, headers=auth.headers(cap.domain), timeout=30) as kg:
-                r = await kg.post(f"/domains/{cap.domain}/sources", json={"urls": ask})
+                r = await kg.post(f"/domains/{cap.domain}/sources", json={"urls": ask, "held_only": cap.report})
             cap.known.update(r.raise_for_status().json()["known"])
             cap.checked.update(ask)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
@@ -138,6 +141,28 @@ async def known(urls: list[str], strict: bool = False) -> set[str]:
             if strict:
                 raise Unchecked(type(e).__name__) from e
     return {u for u in urls if u and urldefrag(u).url in cap.known}
+
+
+HELD_ERROR = "a copy of {copy}, which the exam holds out"   # the page's error in the job
+
+
+async def held_out(page: Page) -> str | None:
+    """In a report run, the agent's answer instead of a page it just read that is an exam source or a copy of one —
+    or that the KG can't vouch for (unchecked) — and the page is recorded as failed. None: the agent may read it."""
+    cap = current
+    if cap is None or not cap.report or not cap.domain or page.status == "failed":
+        return None
+    try:
+        async with httpx.AsyncClient(base_url=auth.KG_URL, headers=auth.headers(cap.domain), timeout=60) as kg:
+            r = await kg.post(f"/domains/{cap.domain}/held-out", json={"url": page.url, "text": page.markdown})
+        copy = r.raise_for_status().json()["held_out"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        print(f"[Research] held-out check unavailable ({type(e).__name__})", flush=True)
+        return unchecked(page.url)
+    if not copy:
+        return None
+    record(Page(page.url, page.title, "", "failed", HELD_ERROR.format(copy=copy), page.tier))
+    return f"Not read: {page.url} is a copy of a page the exam holds out. Find the information in another source."
 
 
 async def _robots_rules(site: str) -> tuple[urllib.robotparser.RobotFileParser | bool | None, float]:
@@ -356,6 +381,8 @@ async def web_fetch_tool(url: str) -> str:
     except Unchecked:
         return unchecked(url)
     page = await fetch_page(url)
+    if refused := await held_out(page):
+        return refused
     record(page)
     if page.status == "failed":
         return f"Error: could not read {url} ({page.error}). Use another source for this information."

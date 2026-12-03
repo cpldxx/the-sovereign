@@ -4,6 +4,10 @@
     ontology   bootstrap of a domain with no episodes yet: the grammar is derived from the pages it read
     ingesting  every readable page → KG episode (raw page, never the LLM report); failures recorded
 
+A "report" job is none of the domain's learning: a one-shot deep research report on the domain, kept as the job's
+report and never ingested — the baseline the exam compares the graph with (kg/core/exam.py). It may read the pages
+the graph has, never the exam's sources nor copies of them (fetch.held_out).
+
 The text of the pages read is kept on disk (pages/<job id>.json) until the KG has ingested it: a page the KG could
 not take (down, timing out, a model step failed) is tried once more RETRY_MINUTES later, also after a restart, and a
 job whose pages still fail ends "failed" with the reason.
@@ -31,7 +35,7 @@ KEEP_JOBS = int(os.getenv("RESEARCH_KEEP_JOBS", "1000"))   # jobs.json keeps the
 # A run that fails reaching the KG (a timeout, a dropped connection — the machine briefly overloaded) before its
 # research is done, or pages the KG could not ingest, are tried once more this many minutes later.
 RETRY_MINUTES = float(os.getenv("RESEARCH_RETRY_MINUTES", "10"))
-MODES = ("bootstrap", "update", "mission")
+MODES = ("bootstrap", "update", "mission", "report")
 # Other apps' models in the same Ollama: past this many GB loaded, the lab waits until they're unloaded. 2026-11-07:
 # a 27 GB model of the user's beside the lab's 22 GB filled the 64 GB machine — the model was killed mid-cycle
 # (every exam answer "ConnectError") and Docker froze for two days.
@@ -155,10 +159,11 @@ class Jobs:
                    and (j.get("summary") or {}).get("pages_read") for j in self.jobs.values())
 
     def active(self, domain: str, mode: str | None = None) -> dict | None:
-        """The domain's first unfinished job (of `mode`, when given). Asking for a bootstrap by mode: the first
-        unfinished job may be a mission queued ahead of one."""
-        return next((j for j in self.jobs.values() if j["domain"] == domain and mode in (None, j["mode"])
-                     and j["status"] not in ("done", "failed")), None)
+        """The domain's first unfinished job (of `mode`, when given; else of its learning — a report queued is no
+        reason for a learning cycle to skip its research). Asking for a bootstrap by mode: the first unfinished job
+        may be a mission queued ahead of one."""
+        return next((j for j in self.jobs.values() if j["domain"] == domain and j["status"] not in ("done", "failed")
+                     and (j["mode"] == mode if mode else j["mode"] != "report")), None)
 
     # ── submit + worker ────────────────────────────────────────────────────
     def submit(self, domain: str, mode: str, question: str = "") -> dict:
@@ -285,13 +290,16 @@ class Jobs:
             prompt = missions.bootstrap(domain, brief)
         elif job["mode"] == "update":
             prompt = missions.update(domain, brief, recent)
+        elif job["mode"] == "report":
+            prompt = missions.report(domain, brief)
         else:
             prompt = missions.mission(domain, brief, job["question"])
 
         loop = asyncio.get_running_loop()
         on_step = lambda text: loop.call_soon_threadsafe(self._step, job, text)  # noqa: E731
         started = time.monotonic()
-        report, pages = await asyncio.to_thread(runner.run, prompt, on_step, job["id"], domain)
+        report, pages = await asyncio.to_thread(runner.run, prompt, on_step, job["id"], domain,
+                                                job["mode"] == "report")
         job["seconds"] = {"research": round(time.monotonic() - started), "ontology": 0, "ingest": 0}
         job["report"] = report
         readable = [p for p in pages if p.status != "failed"]
@@ -309,6 +317,13 @@ class Jobs:
              **({"tier": p.tier} if p.tier else {})}
             for p in pages
         ]
+        if job["mode"] == "report":   # the report is the result: nothing is kept for the graph
+            if not report:
+                raise RuntimeError(f"the run read {len(readable)} page(s) but stopped before writing its report")
+            job["summary"] = {"pages_read": len(readable), "pages_failed": len(pages) - len(readable),
+                              "report_chars": len(report), "seconds": dict(job["seconds"])}
+            self._step(job, f"report written from {len(readable)} page(s), {len(pages) - len(readable)} failed")
+            return
         # Until 2026-10-14 the text lived only in memory: pages the KG couldn't take were lost with "done".
         self._keep(job, {p.url: {"title": p.title, "status": p.status, "markdown": p.markdown, "tier": p.tier}
                          for p in readable})

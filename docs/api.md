@@ -22,6 +22,8 @@ Every service's routes. Every endpoint but `/health` and the sign-in ones needs 
 | `GET` | `/graph/{domain}` | Entities + facts (superseded ones marked `valid: false`) |
 | `GET` | `/domains/{domain}/entities/{uid}` | One entity: facts (with history) + source episodes |
 | `GET` | `/domains/{domain}/episodes` | Ingested sources, newest first |
+| `POST` | `/domains/{domain}/sources` | Which URLs research skips `{urls, held_only?}`: read already, or held out by the exam (`held_only`: only those) |
+| `POST` | `/domains/{domain}/held-out` | Whether a page read is an exam source or a copy of one `{url, text}` → `{held_out}` — for report runs, which ingest nothing |
 | `GET` / `POST` | `/domains/{domain}/reviews`, `/reviews/{uid}` | Head review queue / decide `{approve, note}` |
 | `GET` / `POST` | `/domains/{domain}/reports`, `/reports/{uid}` | Daily reports / write one now `{hours: 24, wait?}`: refreshes stale entity summaries, then a briefing of the period's changes |
 | `GET` / `PUT` / `DELETE` | `/domains/{domain}/charter` | The research charter `{goal, questions, scope, exclude, depth}`, its status (none / draft / active), the Head's suggestions and `brief` (the domain as research prompts see it) / edit / start over |
@@ -41,7 +43,7 @@ Every endpoint but `/health` and the sign-in ones needs a session cookie or `Aut
 
 | Method | Path | What |
 |---|---|---|
-| `POST` | `/domains/{domain}/research` | Queue a run `{mode: bootstrap \| update \| mission, question?}` |
+| `POST` | `/domains/{domain}/research` | Queue a run `{mode: bootstrap \| update \| mission \| report, question?}` — `report`: a one-shot deep research report on the domain, never ingested (the exam's baseline; it may read the graph's pages, never an exam source or a copy of one) |
 | `GET` | `/papers?q=&limit=` | Scholarly papers now (OpenAlex, PubMed, arXiv) with abstracts — for the KG's exam and the Head's `search_papers` (service only) |
 | `POST` | `/domains/{domain}/kickoff` | The first deep research when a charter is confirmed (the KG calls it) `{questions}`: a bootstrap unless the domain has one, then a mission per core question |
 | `GET` | `/jobs?domain=`, `/jobs/{id}` | Runs: status, pages read (and what each added to the graph), report |

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 BOOTSTRAP_PAGES = 8
 UPDATE_PAGES = 6
 MISSION_PAGES = 4
+REPORT_PAGES = 12
 
 _SOURCING = (
     "Prefer primary and authoritative sources: peer-reviewed papers and reviews first — for scientific, medical or "
@@ -54,3 +55,17 @@ def mission(name: str, brief: str, question: str) -> str:
 Search, then read the most relevant pages in full with web_fetch, or papers with read_paper (at least {MISSION_PAGES}
 in all). {_SOURCING}
 Then answer in under 200 words, citing the pages you read."""
+
+
+def report(name: str, brief: str) -> str:
+    """A one-shot deep research report: what one run of a deep research tool gives — the baseline the graph's exam is
+    compared with (kg/core/exam.py). Nothing of it goes into the graph."""
+    return f"""Write a deep research report on this domain, from what you read in this one session.
+Domain: {name} — {brief}
+
+Search broadly, then read at least {REPORT_PAGES} substantive pages in full with web_fetch, or papers with read_paper.
+{_SOURCING}
+
+Then write the report: a section for each core question the domain has (else for its main actors, findings, methods
+and open debates), with the names, numbers and dates your sources state, citing the pages you read by URL. Be thorough
+— up to about 1500 words."""
