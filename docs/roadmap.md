@@ -66,9 +66,9 @@ running the lab, labeling, or a decision.
 - [x] Closed book: the model alone (2026-11-29)
 - [x] Plain RAG over the stored pages, with the same token budget as the graph's context (2026-12-01)
 - [x] Live search at question time, without the graph (2026-12-02)
-- [ ] One-shot deep research reports on the same topic
+- [x] One-shot deep research reports on the same topic (2026-12-05)
   - [x] Research writes one-shot reports on the domain, ingesting nothing and reading no exam source nor a copy of one (2026-12-03)
-  - [ ] The reports sit the exam: the passages of the domain's latest reports, written after the set, closest to each question
+  - [x] The reports sit the exam: the passages of the domain's latest reports, written after the set, closest to each question (2026-12-05)
 - [ ] One command runs every answerer on a sitting and writes the comparison
 - [ ] *(owner)* Run it on a real domain; the results go under Measured
 

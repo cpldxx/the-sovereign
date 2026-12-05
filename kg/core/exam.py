@@ -30,7 +30,9 @@
            so a score says what the graph adds (docs/roadmap.md, Phase I · I2) — the model alone (closed book), shown
            nothing, says what it knew already; plain RAG, shown passages of the same pages up to the characters of the
            graph's facts, what the pages alone give; live search, shown passages of web pages a search for the question
-           finds when it is asked (never the exam's sources or copies of them), what looking it up gives. Each item
+           finds when it is asked (never the exam's sources or copies of them), what looking it up gives; one-shot
+           reports, shown passages of the newest deep research reports written after the set (research's "report"
+           runs, held to the same sources), what re-running one-shot research gives. Each item
            records the characters its answerer was shown. Each answerer's sittings are a series of their own; the
            scores, the briefing and research's gaps read only the graph's
 
@@ -45,7 +47,7 @@ import json
 import os
 import re
 import time
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import urldefrag, urlsplit
 
 import httpx
@@ -75,6 +77,10 @@ TIERS = ("basic", "working", "deep")
 SEARCH_PAGES = 3      # pages live search reads per question
 SEARCH_TRIED = 6      # search results it tries, in the engines' order, to read them
 SEARCH_CHARS = 4000   # characters of their passages it is shown
+# One-shot reports a sitting reads, the newest written after the set: a few, since one run's report differs from the
+# next (arXiv 2610.26421).
+REPORTS = 3
+REPORT_CHARS = SEARCH_CHARS   # characters of their passages shown: live search's fixed budget, no graph to match
 KINDS = {"exam": "exam", "practice": "exam_practice"}   # set → its Setting key
 SKETCHES = "exam_sketches"   # Setting key: {source url: its near-duplicate sketch} for both sets (held_sketches)
 RUN_JSON = ("items", "cores", "graph")
@@ -191,8 +197,8 @@ class Answerer:
     nothing = ""
     cites = True
 
-    async def prepare(self, db: ArcadeDB, domain: str) -> None:
-        """Before a sitting: what the answerer needs ready (an index of the pages)."""
+    async def prepare(self, db: ArcadeDB, domain: str, exam: dict) -> None:
+        """Before a sitting of `exam` (the set as it stands): what the answerer needs ready (an index of the pages)."""
 
     async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
         raise NotImplementedError
@@ -245,7 +251,7 @@ class PlainRAG(Answerer):
     label = "PASSAGES"
     nothing = "The stored pages hold nothing on this yet."
 
-    async def prepare(self, db: ArcadeDB, domain: str) -> None:
+    async def prepare(self, db: ArcadeDB, domain: str, exam: dict) -> None:
         await passages.index(db, domain)
 
     async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
@@ -281,7 +287,7 @@ class LiveSearch(Answerer):
     def __init__(self) -> None:
         self._held: dict[str, dict[str, dict]] = {}   # per domain, read at each sitting
 
-    async def prepare(self, db: ArcadeDB, domain: str) -> None:
+    async def prepare(self, db: ArcadeDB, domain: str, exam: dict) -> None:
         self._held[domain] = await held_sketches(db, domain)
 
     async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
@@ -328,8 +334,50 @@ class LiveSearch(Answerer):
         return item["text"]
 
 
-GRAPH, CLOSED_BOOK, PLAIN_RAG, LIVE_SEARCH = Graph(), ClosedBook(), PlainRAG(), LiveSearch()
-ANSWERERS: dict[str, Answerer] = {who.name: who for who in (GRAPH, CLOSED_BOOK, PLAIN_RAG, LIVE_SEARCH)}
+REPORTED = """Answer the question from the numbered PASSAGES only — pieces of deep research reports written on the
+domain; nothing from your own memory. One or two sentences, citing the passages the answer rests on by their numbers in
+brackets, like [2][5]. If the passages don't answer it, say what is missing and cite nothing. Write in the question's
+language."""
+
+
+class OneShotReports(Answerer):
+    """One-shot deep research reports on the domain, without the graph — what running a deep research tool now and
+    then gives (research's "report" runs: one session each, nothing ingested). The newest REPORTS whose run started
+    after the set was, so each was held to its sources (research shows a report run no exam source nor a copy of one),
+    cut into passages, and the closest to each question shown, up to REPORT_CHARS — a fixed budget, as live search's.
+    No such report: no sitting (ExamError). The reports may read the graph's own pages, so the graph's score above
+    theirs is what accumulating checked facts adds — not merely having read more pages."""
+    name = "one_shot_reports"
+    prompt = REPORTED
+    label = "PASSAGES"
+    nothing = "The reports say nothing on this."
+
+    def __init__(self) -> None:
+        self._pieces: dict[str, list[dict]] = {}   # per domain: the reports' passages, embedded once per sitting
+
+    async def prepare(self, db: ArcadeDB, domain: str, exam: dict) -> None:
+        reports = await _reports(domain, exam["created_at"])
+        if not reports:
+            raise ExamError("No one-shot report on the domain was written since this set was — queue research runs "
+                            "in mode \"report\" first")
+        self._pieces[domain] = await passages.embedded(
+            [{"uid": f"{r['id']}#p{n}", "episode": r["id"], "text": t}
+             for r in reports for n, t in enumerate(passages.cut(r["report"]))])
+
+    async def context(self, db: ArcadeDB, domain: str, q: dict) -> list[dict]:
+        pieces = self._pieces[domain]
+        if not pieces:
+            return []
+        return passages.fill(passages.score(await kg.search_vectors(db, domain, q["question"]), pieces), REPORT_CHARS)
+
+    def text(self, item: dict) -> str:
+        return item["text"]
+
+
+GRAPH, CLOSED_BOOK, PLAIN_RAG, LIVE_SEARCH, ONE_SHOT_REPORTS = (Graph(), ClosedBook(), PlainRAG(), LiveSearch(),
+                                                                 OneShotReports())
+ANSWERERS: dict[str, Answerer] = {who.name: who
+                                  for who in (GRAPH, CLOSED_BOOK, PLAIN_RAG, LIVE_SEARCH, ONE_SHOT_REPORTS)}
 
 
 def answerer(name: str) -> Answerer:
@@ -418,6 +466,23 @@ async def _fetch(url: str) -> dict:
         r = await client.post("/fetch", json={"url": url, "max_chars": SOURCE_CHARS})
     r.raise_for_status()
     return r.json()
+
+
+def _when(stamp: str) -> datetime:
+    return datetime.fromisoformat(stamp)
+
+
+async def _reports(domain: str, since: str) -> list[dict]:
+    """The domain's newest REPORTS one-shot reports (research's "report" runs, done, with a report) whose run started
+    after `since` — newest first. A run started before a set was not held to its sources. Unreachable: an httpx error
+    (no sitting: "no report" would not be the reports' answer). A question dropped from the set since moves `since`
+    later: reports from before it are left out though they were held to more sources — on the safe side."""
+    async with httpx.AsyncClient(base_url=RESEARCH_URL, timeout=30, headers=auth.headers(domain)) as client:
+        r = await client.get("/jobs", params={"domain": domain, "mode": "report", "limit": 50})
+    r.raise_for_status()
+    done = [j for j in r.json().get("jobs", []) if j.get("mode") == "report" and j.get("status") == "done"
+            and (j.get("report") or "").strip() and j.get("started_at") and _when(j["started_at"]) > _when(since)]
+    return sorted(done, key=lambda j: _when(j["started_at"]), reverse=True)[:REPORTS]
 
 
 # ── Setting the exam ───────────────────────────────────────────────────────
@@ -729,7 +794,7 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
     started = time.monotonic()
     try:
         exam = await ensure(db, domain, fresh, kind)
-        await who.prepare(db, domain)
+        await who.prepare(db, domain, exam)
         last = await latest(db, domain, kind, who.name)
         before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
         memo = await _grades(db, domain, kind, who=who)

@@ -136,8 +136,8 @@ class Jobs:
         JOBS_FILE.write_text(json.dumps(list(self.jobs.values()), indent=1))
 
     # ── queries ────────────────────────────────────────────────────────────
-    def list(self, domain: str | None = None, limit: int = 50) -> list[dict]:
-        jobs = [j for j in self.jobs.values() if domain in (None, j["domain"])]
+    def list(self, domain: str | None = None, limit: int = 50, mode: str | None = None) -> list[dict]:
+        jobs = [j for j in self.jobs.values() if domain in (None, j["domain"]) and mode in (None, j["mode"])]
         jobs.sort(key=lambda j: j["created_at"], reverse=True)
         return [self.public(j, pages=False) for j in jobs[:limit]]
 

@@ -6,7 +6,8 @@ beside the graph (core/exam.py; docs/roadmap.md, Phase I · I2): what the graph'
     index   lazily, at a sitting: the pages read since the last one are cut (embedded in batches). Ingest is untouched
     search  the passages closest to a question, searched by the same texts as the graph (kg.search_vectors), closest
             first, up to a budget of characters: the last one is cut to fit
-    rank    the same for pages read just now and never stored (the exam's live search)
+    rank    the same for pages read just now and never stored (the exam's live search); texts searched by many
+            questions (one-shot reports) are embedded once (embedded) and scored per question (score)
 """
 
 import math
@@ -85,12 +86,24 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
 
 
-async def rank(vectors: list[list[float]], pieces: list[dict]) -> list[list[dict]]:
-    """Passages that are not stored (pages read just now: {uid, episode, text}) embedded, and per search vector each
-    with its similarity to it, as search_passages gives stored ones — for fill()."""
+async def embedded(pieces: list[dict]) -> list[dict]:
+    """Passages that are not stored ({uid, episode, text}) with their `embedding`: embedded once, searched by many
+    questions (score)."""
     texts = [p["text"] for p in pieces]
-    embedded = [v for k in range(0, len(texts), BATCH) for v in await embed(texts[k:k + BATCH])]
-    return [[{**p, "similarity": round(_cosine(v, e), 4)} for p, e in zip(pieces, embedded)] for v in vectors]
+    vectors = [v for k in range(0, len(texts), BATCH) for v in await embed(texts[k:k + BATCH])]
+    return [{**p, "embedding": v} for p, v in zip(pieces, vectors)]
+
+
+def score(vectors: list[list[float]], pieces: list[dict]) -> list[list[dict]]:
+    """Per search vector, each embedded passage (embedded()) with its similarity to it, as search_passages gives
+    stored ones — for fill()."""
+    return [[{**{k: x for k, x in p.items() if k != "embedding"}, "similarity": round(_cosine(v, p["embedding"]), 4)}
+             for p in pieces] for v in vectors]
+
+
+async def rank(vectors: list[list[float]], pieces: list[dict]) -> list[list[dict]]:
+    """The same for passages embedded just now (pages read just now: the exam's live search)."""
+    return score(vectors, await embedded(pieces))
 
 
 async def search(db: ArcadeDB, domain: str, question: str, budget: int) -> list[dict]:

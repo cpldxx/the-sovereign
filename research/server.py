@@ -369,13 +369,14 @@ async def search_now(q: str, time_range: Literal["day", "week", "month", "year"]
 
 
 @app.get("/jobs")
-async def list_jobs(domain: str | None = None, limit: int = Query(50, ge=1, le=500)):
-    """Research jobs — of one domain, or of every domain the caller can see."""
+async def list_jobs(domain: str | None = None, limit: int = Query(50, ge=1, le=500), mode: str | None = None):
+    """Research jobs — of one domain, or of every domain the caller can see; of one `mode` when given (the exam reads
+    the one-shot reports: mode=report)."""
     if domain:
         auth.require(domain)
-        return {"jobs": jobs.list(domain, limit), "queued": jobs.queue.qsize()}
+        return {"jobs": jobs.list(domain, limit, mode), "queued": jobs.queue.qsize()}
     principal = auth.current.get()
-    return {"jobs": [j for j in jobs.list(None, 10_000) if principal.can(j["domain"])][:limit],
+    return {"jobs": [j for j in jobs.list(None, 10_000, mode) if principal.can(j["domain"])][:limit],
             "queued": jobs.queue.qsize()}
 
 

@@ -46,7 +46,7 @@ Every endpoint but `/health` and the sign-in ones needs a session cookie or `Aut
 | `POST` | `/domains/{domain}/research` | Queue a run `{mode: bootstrap \| update \| mission \| report, question?}` — `report`: a one-shot deep research report on the domain, never ingested (the exam's baseline; it may read the graph's pages, never an exam source or a copy of one) |
 | `GET` | `/papers?q=&limit=` | Scholarly papers now (OpenAlex, PubMed, arXiv) with abstracts — for the KG's exam and the Head's `search_papers` (service only) |
 | `POST` | `/domains/{domain}/kickoff` | The first deep research when a charter is confirmed (the KG calls it) `{questions}`: a bootstrap unless the domain has one, then a mission per core question |
-| `GET` | `/jobs?domain=`, `/jobs/{id}` | Runs: status, pages read (and what each added to the graph), report |
+| `GET` | `/jobs?domain=&mode=`, `/jobs/{id}` | Runs (of one mode, when given): status, pages read (and what each added to the graph), report |
 | `GET` | `/search?q=&time_range=` | Live web search for agents (paced SearXNG) |
 | `POST` | `/fetch` | Read one page now `{url}` — robots.txt, SSRF guard, pacing, crawl4ai |
 | `GET` | `/health` | Model, SearXNG, crawler, nightly schedule |

@@ -358,6 +358,94 @@ async def test_live_search_reads_the_web_when_asked_but_never_an_exam_source_or_
     assert fetched == ["https://clinic.example/leqembi", "https://mirror.example/leqembi"]
 
 
+SET_AT = "2026-12-03T00:00:00+00:00"
+ANTIBODY = "Leqembi is an antibody against amyloid beta."
+
+
+def _report(id_, started, text="", mode="report", status="done"):
+    return {"id": id_, "mode": mode, "status": status, "started_at": started, "report": text}
+
+
+@pytest.fixture
+def reports(monkeypatch, sittings):
+    """Research's report runs as /jobs lists them (`jobs`), the set dated SET_AT, every embedding asked (`embedded`):
+    the passages naming the antibody point one way, all others the other — as does the first question."""
+    state = SimpleNamespace(jobs=[], asked=[], embedded=[], down=False)
+    real = httpx.AsyncClient
+
+    def research(request):
+        if state.down:
+            raise httpx.ConnectError("research is down")
+        state.asked.append(dict(request.url.params))
+        return httpx.Response(200, json={"jobs": state.jobs})
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "created_at": SET_AT, "cores": CHARTER["questions"][:1], "questions": QUESTIONS}
+
+    async def no_graph(*a):
+        raise AssertionError("the reports never read the graph")
+
+    async def embed(texts):
+        state.embedded.append(list(texts))
+        return [[1.0, 0.0] if "antibody" in t else [0.0, 1.0] for t in texts]
+
+    async def search_vectors(db, d, question):
+        return [[1.0, 0.0] if question == QUESTIONS[0]["question"] else [0.0, 1.0]]
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam.kg, "query", no_graph)
+    monkeypatch.setattr(exam.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(research), **kw))
+    monkeypatch.setattr(exam.passages, "embed", embed)
+    monkeypatch.setattr(exam.kg, "search_vectors", search_vectors)
+    return state
+
+
+async def test_one_shot_reports_sit_the_exam_from_the_newest_reports_written_after_the_set(monkeypatch, reports):
+    """The reports' baseline: no graph — the newest REPORTS one-shot reports whose run started after the set (one
+    started before was not held to its sources), cut into passages embedded once per sitting, the closest to each
+    question shown up to a fixed budget. Graded by the same grader, in a series of its own."""
+    reports.jobs = [
+        _report("j_old", "2026-12-02T23:59:59+00:00", "Leqembi is an antibody, a reprint of the exam's source says."),
+        _report("j_learn", "2026-12-04T09:00:00+00:00", ANTIBODY, mode="update"),   # learning, never a report
+        _report("j_failed", "2026-12-04T10:00:00+00:00", status="failed"),
+        _report("j_empty", "2026-12-04T11:00:00+00:00"),
+        _report("j1", "2026-12-04T01:00:00+00:00", ANTIBODY),
+        _report("j2", "2026-12-05T01:00:00+00:00", "Donanemab clears amyloid."),
+        _report("j0", "2026-12-04T00:30:00+00:00", "Lecanemab is an antibody approved in 2023."),   # past REPORTS
+    ]
+    monkeypatch.setattr(exam, "REPORTS", 2)
+    monkeypatch.setattr(exam, "REPORT_CHARS", len(ANTIBODY))
+    _Agent.verdicts = {QUESTIONS[0]["question"]: Verdict(points=2, answer="An antibody.", facts=[1]),
+                       QUESTIONS[1]["question"]: Verdict(points=0, answer="The passages don't say.")}
+
+    run = await exam.take(None, "d", by="one_shot_reports")
+    assert reports.asked == [{"domain": "d", "mode": "report", "limit": "50"}]
+    assert reports.embedded == [["Donanemab clears amyloid.", ANTIBODY]]       # newest first, once for every question
+    shown = [p for system, p in _Agent.prompts if system == exam.REPORTED]
+    assert shown == [f"QUESTION: {QUESTIONS[0]['question']}\n\nPASSAGES:\n[1] {ANTIBODY}",
+                     f"QUESTION: {QUESTIONS[1]['question']}\n\nPASSAGES:\n[1] Donanemab clears amyloid.\n"
+                     "[2] Leqembi is an"]                         # the budget's rest, cut at a word
+    assert run["answerer"] == "one_shot_reports" and (run["score"], run["answered"], run["open"]) == (50, 1, 1)
+    first = run["items"][0]
+    assert first["facts"] == ["j1#p0"] and first["sources"] == 1 and first["shown"] == len(ANTIBODY)
+    assert {x["grader"] for x in run["items"]} == {exam.GRADER}
+    assert await exam.history(None, "d") == [] and \
+        [h["score"] for h in await exam.history(None, "d", by="one_shot_reports")] == [50]
+    # The same reports next time: the verdicts are kept, nothing asked.
+    _Agent.prompts = []
+    assert (await exam.take(None, "d", by="one_shot_reports"))["score"] == 50 and _Agent.prompts == []
+
+
+async def test_no_report_written_since_the_set_or_research_down_is_no_sitting(reports, sittings):
+    """Without a report held to this set's sources there is nothing to measure: no sitting stands as zeros."""
+    reports.jobs = [_report("j_old", "2026-12-02T23:00:00+00:00", ANTIBODY)]
+    with pytest.raises(exam.ExamError, match="report"):
+        await exam.take(None, "d", by="one_shot_reports")
+    reports.down = True
+    with pytest.raises(httpx.ConnectError):
+        await exam.take(None, "d", by="one_shot_reports")
+    assert sittings == [] and not exam.running("d")
+
+
 @pytest.fixture
 def domain(scratch, monkeypatch):
     monkeypatch.setattr(charter.registry, "load_domain", lambda d: {"config": {"description": "Alzheimer's"}})

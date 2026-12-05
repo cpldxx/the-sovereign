@@ -96,10 +96,11 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   facts for it), and live search (each question searched on the web as it is asked, the first readable pages read and
   their closest passages shown, up to a fixed 4,000 characters; never an exam source or a copy of one, and a search the
   engines refuse, or whose pages none could be read, is not graded). Each answer records how many characters it was
-  shown. The graph's score above theirs is what it adds. One-shot deep research reports are the next baseline:
-  research's `report` runs write one on the domain in a single session and ingest nothing — they may read the
-  pages the graph has, never an exam source or a copy of one (the KG checks each page they read before the agent
-  sees it). Their sitting of the exam is not built yet.
+  shown. The graph's score above theirs is what it adds. And one-shot deep research reports: research's `report`
+  runs write one on the domain in a single session and ingest nothing — they may read the pages the graph has, never
+  an exam source or a copy of one (the KG checks each page they read before the agent sees it). The three newest
+  whose run started after the set was sit it: cut into passages, and the closest to each question shown, up to the
+  same fixed 4,000 characters as live search. With no such report there is no sitting — queue report runs first.
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
   write and grade it. (Methods: roundtrip-consistent question generation, Alberti et al. 2019; premise verification
   against retrieved evidence, EMNLP 2025; claim-level checking as in DeepMind's SAFE; answering in isolation as in
