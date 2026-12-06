@@ -77,6 +77,7 @@ Then everything runs from one command — detached, so it keeps running after th
 ./sovereign autostart on            # start at login (macOS LaunchAgent; Docker Desktop must start at login too)
 ./sovereign test                    # the test suite (77 checks; `test all` adds the slow ones: the model, the internet)
 ./sovereign selfcheck               # the security self-check on the running system (also nightly)
+./sovereign compare <domain>        # every answerer sits the exam at one sitting; prints the comparison
 ./sovereign hooks                   # git hooks: no secrets, data files, build leftovers or co-author lines in commits
 ```
 

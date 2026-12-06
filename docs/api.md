@@ -29,6 +29,7 @@ Every service's routes. Every endpoint but `/health` and the sign-in ones needs 
 | `GET` / `PUT` / `DELETE` | `/domains/{domain}/charter` | The research charter `{goal, questions, scope, exclude, depth}`, its status (none / draft / active), the Head's suggestions and `brief` (the domain as research prompts see it) / edit / start over |
 | `POST` | `/domains/{domain}/charter/draft`, `/charter/confirm`, `/charter/suggestions/{uid}` | Draft it from interview notes `{notes}` / confirm it — the first time this starts the first deep research / take or leave a suggestion `{accept}` |
 | `GET` / `POST` | `/domains/{domain}/exam` | The exam (its questions), the latest sitting with every answer, the score history / sit it now `{wait?}` (skipped without a charter) |
+| `GET` / `POST` | `/domains/{domain}/exam/compare` | The latest comparison `{running, comparison}` (`?format=markdown`: as tables) / every answerer sits the exam at one sitting, one after the other `{kind?, wait?}` — the graph, the model alone, plain RAG, live search, one-shot reports |
 | `GET` / `POST` | `/domains/{domain}/synthesis` | The living review: a page per core question with its cited points and key sources / rewrite the changed pages `{wait?, force?}` |
 | `GET` | `/domains/{domain}/team` | The Head's agents: role, tasks (inputs), state (working / queued / idle), the Head's unread count |
 | `GET` | `/domains/{domain}/threads`, `/threads/{uid}` | Conversations between the Head and its agents (`?agent=`) / one with every message |

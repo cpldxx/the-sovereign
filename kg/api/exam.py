@@ -5,7 +5,7 @@ sources — what research is steered by and changes are tried on, so the exam st
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from core import auth, exam
@@ -53,6 +53,43 @@ async def api_sit(domain_name: str, req: Request, body: Sit | None = None):
     if not exam.start(db, domain_name, body.fresh, (body.kind,)):
         return {"busy": True}
     return JSONResponse({"started": True}, status_code=202)
+
+
+class Compare(BaseModel):
+    wait: bool = False   # sit now and return the comparison (an hour or more with a local model); else in the background
+    kind: Literal["exam", "practice"] = "exam"
+
+
+@router.post("/domains/{domain_name}/exam/compare")
+async def api_compare(domain_name: str, req: Request, body: Compare | None = None):
+    """Every answerer sits the exam (or the practice set) at one sitting — the graph and each baseline, one after the
+    other on the same version — and their comparison is kept (GET). A domain without a charter is skipped."""
+    auth.require(domain_name, "editor")
+    db = req.app.state.db
+    if not (await exam.charter.get(db, domain_name))["charter"]:
+        return {"skipped": "no research charter yet"}
+    body = body or Compare()
+    if body.wait:
+        try:
+            return await exam.sit_all(db, domain_name, body.kind)
+        except exam.Busy as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"The comparison failed: {type(e).__name__}: {e}")
+    if not exam.start_all(db, domain_name, body.kind):
+        return {"busy": True}
+    return JSONResponse({"started": True}, status_code=202)
+
+
+@router.get("/domains/{domain_name}/exam/compare")
+async def api_comparison(domain_name: str, req: Request, format: Literal["json", "markdown"] = "json"):
+    """The latest comparison of every answerer at one sitting ({running, comparison}; null before the first) — or, with
+    format=markdown, the tables `./sovereign compare` prints."""
+    auth.require(domain_name)
+    found = await exam.comparison(req.app.state.db, domain_name)
+    if format == "markdown":
+        return PlainTextResponse(exam.markdown(found))
+    return {"running": exam.comparing(domain_name), "comparison": found}
 
 
 @router.delete("/domains/{domain_name}/exam/questions/{qid}")

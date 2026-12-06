@@ -18,6 +18,9 @@
 #   ./sovereign autostart on|off           start at login (macOS LaunchAgent; Docker Desktop must start at login too)
 #   ./sovereign test [all]                 the test suite (all: also the slow ones — the local model, the internet)
 #   ./sovereign selfcheck                  the security self-check on the running system
+#   ./sovereign compare <domain> [practice]
+#                                          every answerer sits the exam at one sitting (the graph, the model alone,
+#                                          plain RAG, live search, one-shot reports); prints the comparison
 #   ./sovereign hooks                      install the git hooks (no secrets / data / co-author lines in commits)
 #
 # Logs: .logs/<service>.log · PIDs: .run/<service>.pid
@@ -75,6 +78,16 @@ status() {
 
 # Whether the Docker stack (./sovereign up) is what's running, rather than the development processes.
 docker_mode() { (cd "$ROOT" && docker compose --profile app ps --status running --services 2>/dev/null) | grep -qx kg; }
+
+# The KG API and the service token: through nginx for the Docker stack, directly in development.
+kg_api() {
+  if docker_mode; then
+    local port; port=$(env_get SOVEREIGN_PORT)
+    KG_TOKEN=$(env_get SOVEREIGN_TOKEN); KG_URL="http://localhost:${port:-8000}/api/kg"
+  else
+    KG_TOKEN=$(grep -h '^SOVEREIGN_TOKEN=' "$ROOT/kg/.env" | cut -d= -f2-); KG_URL="http://localhost:8080"
+  fi
+}
 
 start() {
   if docker_mode; then
@@ -300,13 +313,21 @@ case "${1:-}" in
     if [[ -d "$ROOT/research/.venv" ]]; then (cd "$ROOT/research" && uv run --with pytest python -m pytest -q tests) || exit 1; fi
     if [[ "${2:-}" == "all" ]]; then (cd "$ROOT/kg" && uv run pytest -q); else (cd "$ROOT/kg" && uv run pytest -q -m "not slow"); fi ;;
   selfcheck)
-    if docker_mode; then
-      token=$(env_get SOVEREIGN_TOKEN); port=$(env_get SOVEREIGN_PORT); url="http://localhost:${port:-8000}/api/kg"
-    else
-      token=$(grep -h '^SOVEREIGN_TOKEN=' "$ROOT/kg/.env" | cut -d= -f2-); url="http://localhost:8080"
-    fi
-    curl -s -X POST -H "Authorization: Bearer $token" "$url/system/selfcheck?alert=false" \
+    kg_api
+    curl -s -X POST -H "Authorization: Bearer $KG_TOKEN" "$KG_URL/system/selfcheck?alert=false" \
       | python3 -c "import json,sys; r=json.load(sys.stdin); print('OK' if r['ok'] else 'FAILED'); [print(f'  {k:9} {v[\"status\"]:12} {v[\"detail\"]}') for k,v in r['checks'].items()]" ;;
+  compare)
+    usage="usage: ./sovereign compare <domain> [exam|practice]"
+    domain="${2:?$usage}"; kind="${3:-exam}"
+    [[ "$kind" == exam || "$kind" == practice ]] || { echo "$usage"; exit 1; }
+    kg_api; auth=(-H "Authorization: Bearer $KG_TOKEN"); at="$KG_URL/domains/$domain/exam/compare"
+    curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" -d "{\"kind\": \"$kind\"}" "$at" \
+      | python3 -c "import json,sys; b=json.load(sys.stdin); 'started' in b or sys.exit(f'not started: {b}')"
+    echo "every answerer sits the $kind of $domain, one after the other (minutes each with a local model)"
+    while curl -fsS "${auth[@]}" "$at" | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin)['running'] else 1)"; do
+      printf "."; sleep 30
+    done
+    echo; curl -fsS "${auth[@]}" "$at?format=markdown" ;;
   hooks)
     git -C "$ROOT" config core.hooksPath scripts/git-hooks && echo "git hooks installed (scripts/git-hooks)" ;;
   autostart)
@@ -339,5 +360,5 @@ EOF
   init) init_env "${2:-}" ;;
   up) up "${@:2}" ;;
   down) (cd "$ROOT" && docker compose --profile app --profile ollama --profile observability stop) ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

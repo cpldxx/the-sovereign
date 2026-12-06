@@ -35,10 +35,13 @@
            runs, held to the same sources), what re-running one-shot research gives. Each item
            records the characters its answerer was shown. Each answerer's sittings are a series of their own; the
            scores, the briefing and research's gaps read only the graph's
+    compare all answerers at one sitting, one after the other on the same version (sit_all): their scores side by
+           side, question by question the graph against each, per core question and level (comparison)
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
-The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches";
-each sitting an ExamRun document (its `kind`: "practice", or none for the exam; its `answerer`, or none for the graph).
+The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches",
+the latest comparison "exam_compare"; each sitting an ExamRun document (its `kind`: "practice", or none for the exam;
+its `answerer`, or none for the graph; its `batch` when part of a comparison).
 """
 
 import asyncio
@@ -83,10 +86,12 @@ REPORTS = 3
 REPORT_CHARS = SEARCH_CHARS   # characters of their passages shown: live search's fixed budget, no graph to match
 KINDS = {"exam": "exam", "practice": "exam_practice"}   # set → its Setting key
 SKETCHES = "exam_sketches"   # Setting key: {source url: its near-duplicate sketch} for both sets (held_sketches)
+COMPARED = "exam_compare"    # Setting key: the latest sitting of every answerer (sit_all) — its batch, who failed
 RUN_JSON = ("items", "cores", "graph")
 MODEL = model_for("examiner")
 
 _running: set[str] = set()
+_comparing: set[str] = set()   # domains whose answerers are sitting one after the other (sit_all)
 _tasks: set[asyncio.Task] = set()
 
 
@@ -791,61 +796,67 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
     if domain in _running:
         raise Busy(f"The exam of {domain} is being taken already")
     _running.add(domain)
-    started = time.monotonic()
     try:
-        exam = await ensure(db, domain, fresh, kind)
-        await who.prepare(db, domain, exam)
-        last = await latest(db, domain, kind, who.name)
-        before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
-        memo = await _grades(db, domain, kind, who=who)
-        items = []
-        for i, q in enumerate(exam["questions"]):
-            found: list[dict] = []
-            evidence = ""
-            try:
-                with activity.working(domain, "learning", f"exam {i + 1}/{len(exam['questions'])}"
-                                                          + ("" if who.name == GRAPH.name else f" ({who.name})")):
-                    found = await who.context(db, domain, q)
-                    evidence = _evidence(q, found, who)
-                    old = before.get(q["id"])
-                    v = (_kept(old, found) if old and old.get("evidence") == evidence
-                         and old.get("grader", GRADER) == GRADER else await _grade(domain, q, found, memo, who))
-            except Exception as e:   # one question that can't be graded scores nothing; the sitting goes on
-                print(f"[Exam] {domain}: {q['id']} not graded: {type(e).__name__}: {e}"[:300], flush=True)
-                evidence = ""        # graded again next time
-                v = Verdict(answer=f"Not graded ({type(e).__name__})")
-            cited = [found[n - 1] for n in v.facts]
-            if not evidence and i + 1 >= 3 and all(not x["evidence"] for x in items):
-                # Nothing graded so far: the model (or the graph) is out of reach, and a sitting of zeros would stand
-                # in the scores and send research everywhere — 2026-11-07, the model killed for memory: 0/100, every
-                # one of 30 questions "not graded (ConnectError)". Not stored; the next sitting measures.
-                raise ExamError(f"The first {i + 1} questions could not be graded ({v.answer}) — the sitting is "
-                                "called off, not scored")
-            items.append({"id": q["id"], "core": q["core"], "tier": q.get("tier"), "question": q["question"],
-                          "reference": q.get("answer", ""), "source": q.get("source"), "points": v.points,
-                          "conflict": v.conflict, "answer": v.answer.strip(), "facts": [f["uid"] for f in cited],
-                          "sources": len({s for f in cited for s in f.get("sources") or []}),
-                          "well_sourced": any((f.get("evidence") or 0) >= 2 for f in cited), "evidence": evidence,
-                          "shown": sum(len(who.text(f)) for f in found), "grader": GRADER})
-        if (ungraded := sum(not x["evidence"] for x in items)) * 2 > len(items):
-            raise ExamError(f"{ungraded} of {len(items)} questions could not be graded — the sitting is called off, "
-                            "not scored")
-        cores = []
-        for n, question in enumerate(exam["cores"], start=1):
-            mine = [x["points"] for x in items if x["core"] == n]
-            score = round(100 * sum(mine) / (2 * len(mine))) if mine else None
-            cores.append({"core": n, "question": question, "score": score, "status": _status(score)})
-        stats = await kgdb.domain_stats(db, domain)
-        run = {"version": exam["version"], "score": round(100 * sum(x["points"] for x in items) / (2 * len(items))),
-               "answered": sum(x["points"] == 2 for x in items), "partial": sum(x["points"] == 1 for x in items),
-               "open": sum(x["points"] == 0 for x in items), "conflicts": sum(x["conflict"] for x in items),
-               "total": len(items), "items": items, "cores": cores,
-               "graph": {"entities": stats["entity_count"], "facts": stats["fact_count"]},
-               "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
-               **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {})}
-        return await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON)
+        return await _sit(db, domain, fresh, kind, who)
     finally:
         _running.discard(domain)
+
+
+async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer, batch: str = "") -> dict:
+    """A sitting (take), the domain already claimed; `batch`: the comparison it is part of (sit_all)."""
+    started = time.monotonic()
+    exam = await ensure(db, domain, fresh, kind)
+    await who.prepare(db, domain, exam)
+    last = await latest(db, domain, kind, who.name)
+    before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
+    memo = await _grades(db, domain, kind, who=who)
+    items = []
+    for i, q in enumerate(exam["questions"]):
+        found: list[dict] = []
+        evidence = ""
+        try:
+            with activity.working(domain, "learning", f"exam {i + 1}/{len(exam['questions'])}"
+                                                      + ("" if who.name == GRAPH.name else f" ({who.name})")):
+                found = await who.context(db, domain, q)
+                evidence = _evidence(q, found, who)
+                old = before.get(q["id"])
+                v = (_kept(old, found) if old and old.get("evidence") == evidence
+                     and old.get("grader", GRADER) == GRADER else await _grade(domain, q, found, memo, who))
+        except Exception as e:   # one question that can't be graded scores nothing; the sitting goes on
+            print(f"[Exam] {domain}: {q['id']} not graded: {type(e).__name__}: {e}"[:300], flush=True)
+            evidence = ""        # graded again next time
+            v = Verdict(answer=f"Not graded ({type(e).__name__})")
+        cited = [found[n - 1] for n in v.facts]
+        if not evidence and i + 1 >= 3 and all(not x["evidence"] for x in items):
+            # Nothing graded so far: the model (or the graph) is out of reach, and a sitting of zeros would stand
+            # in the scores and send research everywhere — 2026-11-07, the model killed for memory: 0/100, every
+            # one of 30 questions "not graded (ConnectError)". Not stored; the next sitting measures.
+            raise ExamError(f"The first {i + 1} questions could not be graded ({v.answer}) — the sitting is "
+                            "called off, not scored")
+        items.append({"id": q["id"], "core": q["core"], "tier": q.get("tier"), "question": q["question"],
+                      "reference": q.get("answer", ""), "source": q.get("source"), "points": v.points,
+                      "conflict": v.conflict, "answer": v.answer.strip(), "facts": [f["uid"] for f in cited],
+                      "sources": len({s for f in cited for s in f.get("sources") or []}),
+                      "well_sourced": any((f.get("evidence") or 0) >= 2 for f in cited), "evidence": evidence,
+                      "shown": sum(len(who.text(f)) for f in found), "grader": GRADER})
+    if (ungraded := sum(not x["evidence"] for x in items)) * 2 > len(items):
+        raise ExamError(f"{ungraded} of {len(items)} questions could not be graded — the sitting is called off, "
+                        "not scored")
+    cores = []
+    for n, question in enumerate(exam["cores"], start=1):
+        mine = [x["points"] for x in items if x["core"] == n]
+        score = round(100 * sum(mine) / (2 * len(mine))) if mine else None
+        cores.append({"core": n, "question": question, "score": score, "status": _status(score)})
+    stats = await kgdb.domain_stats(db, domain)
+    run = {"version": exam["version"], "score": round(100 * sum(x["points"] for x in items) / (2 * len(items))),
+           "answered": sum(x["points"] == 2 for x in items), "partial": sum(x["points"] == 1 for x in items),
+           "open": sum(x["points"] == 0 for x in items), "conflicts": sum(x["conflict"] for x in items),
+           "total": len(items), "items": items, "cores": cores,
+           "graph": {"entities": stats["entity_count"], "facts": stats["fact_count"]},
+           "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
+           **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
+           **({"batch": batch} if batch else {})}
+    return await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON)
 
 
 def start(db: ArcadeDB, domain: str, fresh: bool = False, kinds: tuple[str, ...] = ("practice", "exam")) -> bool:
@@ -867,6 +878,159 @@ def start(db: ArcadeDB, domain: str, fresh: bool = False, kinds: tuple[str, ...]
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return True
+
+
+# ── Every answerer at one sitting: the comparison ─────────────────────────
+
+def _claim(domain: str) -> None:
+    if domain in _running:
+        raise Busy(f"The exam of {domain} is being taken already")
+    _running.add(domain)
+    _comparing.add(domain)
+
+
+def _release(domain: str) -> None:
+    _running.discard(domain)
+    _comparing.discard(domain)
+
+
+def comparing(domain: str) -> bool:
+    return domain in _comparing
+
+
+async def sit_all(db: ArcadeDB, domain: str, kind: str = "exam") -> dict:
+    """Every answerer sits the set (`kind`) at one sitting — the graph first (it sets the exam again if the charter
+    changed), then each baseline on the same version and the graph as it stands — then the comparison (comparison).
+    One that can't sit (no report written since the set, the web search down) is recorded with why and the others go
+    on; if the graph can't, there is nothing to compare with and no other sits. The domain is held throughout: no other
+    sitting (a learning cycle's) runs in between. Busy while one runs."""
+    _claim(domain)
+    try:
+        return await _sit_all(db, domain, kind)
+    finally:
+        _release(domain)
+
+
+def start_all(db: ArcadeDB, domain: str, kind: str = "exam") -> bool:
+    """sit_all in the background (an hour or more with a local model). False if a sitting of the domain is running."""
+    try:
+        _claim(domain)
+    except Busy:
+        return False
+
+    async def sit() -> None:
+        try:
+            c = await _sit_all(db, domain, kind)
+            print(f"[Exam] {domain} {kind} compared: "
+                  + ", ".join(f"{a['answerer']} {a['score']}" for a in c["answerers"]), flush=True)
+        except Exception as e:
+            print(f"[Exam] {domain} {kind} comparison failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            _release(domain)
+
+    task = asyncio.get_running_loop().create_task(sit())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return True
+
+
+async def _sit_all(db: ArcadeDB, domain: str, kind: str) -> dict:
+    record = {"kind": kind, "batch": str(time.time_ns()), "started_at": now(), "finished_at": None, "failed": {}}
+    await _store(db, domain, COMPARED, record)
+    try:
+        for who in ANSWERERS.values():
+            try:
+                run = await _sit(db, domain, False, kind, who, record["batch"])
+                print(f"[Exam] {domain} {kind} ({who.name}): {run['score']}/100", flush=True)
+            except Exception as e:
+                record["failed"][who.name] = f"{type(e).__name__}: {e}"[:300]
+                print(f"[Exam] {domain} {kind} ({who.name}) did not sit: {record['failed'][who.name]}", flush=True)
+                if who.name == GRAPH.name:
+                    break
+    finally:   # ended, if not as planned: "interrupted" is only for a KG that stopped during it
+        record["finished_at"] = now()
+        await _store(db, domain, COMPARED, record)
+    return await comparison(db, domain)
+
+
+def _score(points: list[int]) -> int | None:
+    return round(100 * sum(points) / (2 * len(points))) if points else None
+
+
+async def comparison(db: ArcadeDB, domain: str) -> dict | None:
+    """The latest comparison (sit_all), None before the first: {kind, batch, started_at, finished_at, failed: {answerer:
+    why it did not sit}, running, interrupted (the KG restarted during it), version, graph: {entities, facts} when it
+    sat, answerers: [{answerer, version, score, answered, partial, open, conflicts, ungraded, total, shown: characters
+    shown per question on average, seconds}] in the order they sat, versus: [{answerer, graph_ahead, even,
+    graph_behind}] — question by question, the graph's points against each baseline's on the same version — cores:
+    [{core, question, scores: {answerer: score}}], tiers: [{tier, scores}]}."""
+    doc = await _setting(db, domain, COMPARED)
+    if not doc:
+        return None
+    record = doc["value"]
+    runs = await kgdb.find_docs(db, domain, "ExamRun", RUN_JSON, "batch = :batch", order="n ASC", limit=50,
+                                batch=record["batch"])
+    sat = {r.get("answerer") or GRAPH.name: r for r in runs}
+    graph = sat.get(GRAPH.name)
+    first = graph or next(iter(sat.values()), None)
+    versus = []
+    if graph:
+        mine = {x["id"]: x["points"] for x in graph["items"]}
+        for name, r in sat.items():
+            if name != GRAPH.name and r["version"] == graph["version"]:
+                pairs = [(mine[x["id"]], x["points"]) for x in r["items"] if x["id"] in mine]
+                versus.append({"answerer": name, "graph_ahead": sum(g > b for g, b in pairs),
+                               "even": sum(g == b for g, b in pairs), "graph_behind": sum(g < b for g, b in pairs)})
+
+    def scores(test) -> dict[str, int | None]:
+        return {name: _score([x["points"] for x in r["items"] if test(x)]) for name, r in sat.items()}
+
+    tiers = [{"tier": t, "scores": scores(lambda x, t=t: x.get("tier") == t)} for t in TIERS]
+    return {**record, "running": comparing(domain) and not record.get("finished_at"),
+            "interrupted": not record.get("finished_at") and not comparing(domain),
+            "version": first and first["version"], "graph": first and first["graph"],
+            "answerers": [{"answerer": name, **{k: r.get(k) for k in ("version", "score", "answered", "partial", "open",
+                                                                      "conflicts", "total", "seconds")},
+                           "ungraded": sum(not x.get("evidence") for x in r["items"]),
+                           "shown": round(sum(x.get("shown") or 0 for x in r["items"]) / max(len(r["items"]), 1))}
+                          for name, r in sat.items()],
+            "versus": versus,
+            "cores": [{"core": c["core"], "question": c["question"],
+                       "scores": scores(lambda x, c=c: x["core"] == c["core"])} for c in (first or {}).get("cores", [])],
+            "tiers": [t for t in tiers if any(s is not None for s in t["scores"].values())]}
+
+
+def markdown(c: dict | None) -> str:
+    """A comparison as Markdown: what `./sovereign compare` prints."""
+    if not c:
+        return "No comparison yet: ./sovereign compare <domain> has every answerer sit the exam.\n"
+    out = [f"## The {c['kind']}, every answerer at one sitting (started {c['started_at'][:16]})", ""]
+    if c["running"]:
+        out += ["Still running: these have sat so far.", ""]
+    if c["interrupted"]:
+        out += ["Interrupted (the KG stopped during it): these sat before it did.", ""]
+    if c["graph"]:
+        out += [f"Version {c['version']} of the set; the graph held {c['graph']['entities']:,} entities and "
+                f"{c['graph']['facts']:,} facts.", ""]
+    out += ["| Answerer | Score | Answered | Partial | Open | Conflicts | Not graded | Characters shown per question |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    out += [f"| {a['answerer']} | {a['score']} | {a['answered']} | {a['partial']} | {a['open']} | {a['conflicts']} | "
+            f"{a['ungraded']} | {a['shown']:,} |" for a in c["answerers"]]
+    if c["failed"]:
+        out += ["", "Did not sit:", ""] + [f"- {name}: {why}" for name, why in c["failed"].items()]
+    if c["versus"]:
+        out += ["", "Question by question, the graph against each:", "",
+                "| Against | Graph better | Even | Graph worse |", "|---|---:|---:|---:|"]
+        out += [f"| {v['answerer']} | {v['graph_ahead']} | {v['even']} | {v['graph_behind']} |" for v in c["versus"]]
+    names = [a["answerer"] for a in c["answerers"]]
+    for title, rows in (("Core question", [(f"{r['core']}. {r['question']}", r["scores"]) for r in c["cores"]]),
+                        ("Level", [(r["tier"], r["scores"]) for r in c["tiers"]])):
+        if rows and names:
+            out += ["", f"| {title} | " + " | ".join(names) + " |", "|---|" + "---:|" * len(names)]
+            out += ["| " + label.replace("|", "\\|") + " | "
+                    + " | ".join("–" if s.get(name) is None else str(s[name]) for name in names) + " |"
+                    for label, s in rows]
+    return "\n".join(out) + "\n"
 
 
 # ── Reading the results ────────────────────────────────────────────────────

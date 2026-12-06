@@ -3,6 +3,8 @@ held out from research, graded against reference answers from the graph's facts 
 time — and a practice set from other sources, whose open questions are handed to the learning cycle. The model, the
 web and Graph RAG are stood in; db tests use a throwaway database (conftest.scratch)."""
 
+import asyncio
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -169,6 +171,8 @@ def sittings(monkeypatch):
         return {"version": 1, "cores": CHARTER["questions"][:1], "questions": QUESTIONS}
 
     async def find_docs(db, d, type_, fields=(), where="", order="", limit=100, **params):
+        if "batch" in params:   # the sittings of one comparison, in the order they sat
+            return sorted((r for r in runs if r.get("batch") == params["batch"]), key=lambda r: r["n"])[:limit]
         by = None if "answerer IS NULL" in where else params["answerer"]
         mine = [r for r in runs if "kind" not in r and r.get("answerer") == by]
         return sorted(mine, key=lambda r: -r["n"])[:limit]
@@ -444,6 +448,92 @@ async def test_no_report_written_since_the_set_or_research_down_is_no_sitting(re
     with pytest.raises(httpx.ConnectError):
         await exam.take(None, "d", by="one_shot_reports")
     assert sittings == [] and not exam.running("d")
+
+
+class _Down(_Pages):
+    """Stands in for a baseline that can't sit: nothing to measure it on yet."""
+    name = "down"
+
+    async def prepare(self, db, domain, the_set):
+        raise exam.ExamError("No report on this domain yet")
+
+
+@pytest.fixture
+def compared(monkeypatch, sittings):
+    """Comparisons with the Setting documents stood in (returned) and three answerers: the graph, stored pages, and
+    one that can't sit."""
+    settings: dict[str, dict] = {}
+
+    async def setting(db, d, key):
+        return {"uid": key, "value": settings[key]} if key in settings else None
+
+    async def store(db, d, key, value, doc=None):
+        settings[key] = json.loads(json.dumps(value))
+        return value
+    monkeypatch.setattr(exam, "_setting", setting)
+    monkeypatch.setattr(exam, "_store", store)
+    monkeypatch.setattr(exam, "ANSWERERS", {"graph": exam.GRAPH, "pages": _Pages(), "down": _Down()})
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in QUESTIONS}
+    return settings
+
+
+async def test_every_answerer_sits_at_one_sitting_and_the_graph_is_compared_with_each(compared, sittings):
+    """One command: the graph sits first, then every baseline on the same set, each sitting in its own series and
+    tagged with the comparison; one that can't sit is recorded with why and the rest go on. The comparison puts their
+    scores side by side, the graph against each question by question, and per core question."""
+    assert await exam.comparison(None, "d") is None and exam.markdown(None).startswith("No comparison yet")
+    c = await exam.sit_all(None, "d")
+    assert [r.get("answerer") for r in sittings] == [None, "pages"] and len({r["batch"] for r in sittings}) == 1
+    assert [(a["answerer"], a["score"], a["answered"], a["open"], a["ungraded"]) for a in c["answerers"]] == [
+        ("graph", 100, 2, 0, 0), ("pages", 50, 1, 1, 0)]
+    fact = "Leqembi is an antibody that slowed decline by 27%."
+    assert [a["shown"] for a in c["answerers"]] == [len(fact), round(len("Leqembi is an antibody.") / 2)]
+    assert c["failed"] == {"down": "ExamError: No report on this domain yet"}
+    assert c["versus"] == [{"answerer": "pages", "graph_ahead": 1, "even": 1, "graph_behind": 0}]
+    assert c["cores"] == [{"core": 1, "question": CHARTER["questions"][0], "scores": {"graph": 100, "pages": 50}}]
+    assert c["tiers"] == [] and c["version"] == 1 and c["graph"] == {"entities": 3, "facts": 2}
+    assert c["finished_at"] and not c["running"] and not c["interrupted"] and not exam.running("d")
+    md = exam.markdown(c)
+    assert f"| graph | 100 | 2 | 0 | 0 | 0 | 0 | {len(fact)} |" in md and "| pages | 50 | 1 | 0 | 1 | 0 | 0 | 12 |" in md
+    assert "- down: ExamError: No report on this domain yet" in md and "| pages | 1 | 1 | 0 |" in md
+    assert "| 1. Which drugs slow Alzheimer's decline? | 100 | 50 |" in md
+    # The graph's sitting is one of its series like any other; the baseline's stays in its own.
+    assert [h["score"] for h in await exam.history(None, "d")] == [100]
+    assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]
+
+
+async def test_no_baseline_sits_when_the_graph_cant_and_no_other_sitting_runs_in_between(monkeypatch, compared,
+                                                                                         sittings):
+    """Without the graph's sitting there is nothing to compare with: the rest don't sit. And a comparison holds the
+    domain from start to end — none starts while a sitting runs, and a learning cycle's sitting waits for the next."""
+    async def down(*a):
+        raise httpx.ConnectError("the graph is out of reach")
+    monkeypatch.setattr(exam.kg, "query", down)
+    c = await exam.sit_all(None, "d")
+    assert sittings == [] and list(c["failed"]) == ["graph"] and c["answerers"] == [] and c["versus"] == []
+    assert "- graph: ExamError" in exam.markdown(c)
+
+    exam._running.add("d")
+    try:
+        with pytest.raises(exam.Busy):
+            await exam.sit_all(None, "d")
+        assert not exam.start_all(None, "d") and not exam.comparing("d")
+    finally:
+        exam._running.discard("d")
+
+
+async def test_a_comparison_in_the_background_holds_the_domain_until_every_answerer_has_sat(compared, sittings):
+    assert exam.start_all(None, "d")
+    assert exam.running("d") and exam.comparing("d") and not exam.start_all(None, "d")
+    with pytest.raises(exam.Busy):
+        await exam.take(None, "d")
+    await asyncio.gather(*exam._tasks)
+    assert not exam.running("d") and not exam.comparing("d")
+    c = await exam.comparison(None, "d")
+    assert [a["answerer"] for a in c["answerers"]] == ["graph", "pages"] and not c["running"]
+    compared[exam.COMPARED]["finished_at"] = None   # the KG stopped during one: what sat is shown, marked so
+    c = await exam.comparison(None, "d")
+    assert c["interrupted"] and "Interrupted" in exam.markdown(c)
 
 
 @pytest.fixture

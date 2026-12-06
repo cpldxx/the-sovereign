@@ -69,7 +69,7 @@ running the lab, labeling, or a decision.
 - [x] One-shot deep research reports on the same topic (2026-12-05)
   - [x] Research writes one-shot reports on the domain, ingesting nothing and reading no exam source nor a copy of one (2026-12-03)
   - [x] The reports sit the exam: the passages of the domain's latest reports, written after the set, closest to each question (2026-12-05)
-- [ ] One command runs every answerer on a sitting and writes the comparison
+- [x] One command runs every answerer on a sitting and writes the comparison (2026-12-06)
 - [ ] *(owner)* Run it on a real domain; the results go under Measured
 
 ### I3 · A progress check

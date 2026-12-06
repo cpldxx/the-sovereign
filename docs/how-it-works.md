@@ -101,6 +101,10 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   an exam source or a copy of one (the KG checks each page they read before the agent sees it). The three newest
   whose run started after the set was sit it: cut into passages, and the closest to each question shown, up to the
   same fixed 4,000 characters as live search. With no such report there is no sitting — queue report runs first.
+  `./sovereign compare <domain>` has them all sit at one sitting, one after the other on the same version with no
+  other sitting in between, and prints the comparison: the scores side by side with the characters each was shown,
+  question by question the graph against each (better, even, worse), and each answerer's score per core question
+  and level. One that can't sit (no report yet, the web search down) is listed with why.
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
   write and grade it. (Methods: roundtrip-consistent question generation, Alberti et al. 2019; premise verification
   against retrieved evidence, EMNLP 2025; claim-level checking as in DeepMind's SAFE; answering in isolation as in
