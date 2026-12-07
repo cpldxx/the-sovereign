@@ -73,7 +73,7 @@ running the lab, labeling, or a decision.
 - [ ] *(owner)* Run it on a real domain; the results go under Measured
 
 ### I3 · A progress check
-- [ ] Warn when a domain has had no new page or exam for a set time, not only when a service is down
+- [x] Warn when a domain has had no new page or exam for a set time, not only when a service is down (2026-12-07)
 - [ ] Shown in the app and the briefing
 
 ### I4 · A fact audit

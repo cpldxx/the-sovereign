@@ -26,6 +26,7 @@ Every service's routes. Every endpoint but `/health` and the sign-in ones needs 
 | `POST` | `/domains/{domain}/held-out` | Whether a page read is an exam source or a copy of one `{url, text}` → `{held_out}` — for report runs, which ingest nothing |
 | `GET` / `POST` | `/domains/{domain}/reviews`, `/reviews/{uid}` | Head review queue / decide `{approve, note}` |
 | `GET` / `POST` | `/domains/{domain}/reports`, `/reports/{uid}` | Daily reports / write one now `{hours: 24, wait?}`: refreshes stale entity summaries, then a briefing of the period's changes |
+| `GET` | `/domains/{domain}/learning/progress` | Whether the domain still learns `{last_page, last_exam, stall_hours, warnings}`: a warning when no page was read, or the exam not sat, for `LEARNING_STALL_HOURS` (default 72; 0: never) while learning is on |
 | `GET` / `PUT` / `DELETE` | `/domains/{domain}/charter` | The research charter `{goal, questions, scope, exclude, depth}`, its status (none / draft / active), the Head's suggestions and `brief` (the domain as research prompts see it) / edit / start over |
 | `POST` | `/domains/{domain}/charter/draft`, `/charter/confirm`, `/charter/suggestions/{uid}` | Draft it from interview notes `{notes}` / confirm it — the first time this starts the first deep research / take or leave a suggestion `{accept}` |
 | `GET` / `POST` | `/domains/{domain}/exam` | The exam (its questions), the latest sitting with every answer, the score history / sit it now `{wait?}` (skipped without a charter) |

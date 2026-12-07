@@ -33,6 +33,7 @@ DEFAULTS = {"enabled": True, "times": ["03:00"], "timezone": os.getenv("SOVEREIG
 WEAK = 0.5                 # weight below which a single-source fact is weak
 STALE_DAYS = 30            # a well-connected entity with nothing new for this long is worth refreshing
 FORGOTTEN = "forgotten"    # invalid_reason prefix of retired facts
+STALL_HOURS = float(os.getenv("LEARNING_STALL_HOURS") or 72)   # no new page, no exam sitting this long: a warning (0: never)
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -101,6 +102,70 @@ async def record_cycle(db: ArcadeDB, domain: str, summary: dict) -> None:
 async def last_cycle(db: ArcadeDB, domain: str) -> dict | None:
     doc = await _doc(db, domain, "learning_last")
     return doc["value"] if doc else None
+
+
+# ── Progress ───────────────────────────────────────────────────────────────
+
+def _at(stamp) -> datetime | None:
+    """A stored time as an aware datetime: ISO text (UTC when it names no zone) or a datetime's milliseconds."""
+    if stamp is None or stamp == "" or isinstance(stamp, bool):
+        return None
+    try:
+        if isinstance(stamp, (int, float)):
+            return datetime.fromtimestamp(stamp / 1000, timezone.utc)
+        t = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _late(since: datetime | None, at: datetime, hours: float) -> int | None:
+    """Whole hours since `since` when that is more than `hours`, else None."""
+    gone = (at - since).total_seconds() / 3600 if since else 0
+    return int(gone) if hours > 0 and gone > hours else None
+
+
+def _ago(hours: int) -> str:
+    return f"{hours // 24} days" if hours >= 48 else f"{hours} hours"
+
+
+async def progress(db: ArcadeDB, domain: str, at: datetime | None = None, hours: float | None = None) -> dict:
+    """Whether the domain still learns: when it last read a page and last sat its exam, with a warning for each that
+    is more than `hours` (STALL_HOURS) old — the stall no service's health shows: everything up, nothing learned.
+    No warning while learning is off, for a domain without pages that never started learning (no cycle, no confirmed
+    charter), or about the exam without an active charter (none is sat then)."""
+    at, hours = at or datetime.now(timezone.utc), STALL_HOURS if hours is None else hours
+    out = {"last_page": None, "last_exam": None, "stall_hours": hours, "warnings": []}
+    if not await db.exists(domain):
+        return out
+    # A page counts once its ingest finished (no status: stored before episodes had one): failed reads teach nothing.
+    # SQL, not Cypher: it hands the stored ISO text back as it is (Cypher reads it as a datetime).
+    rows = await db.sql(domain, "SELECT max(created_at) AS last FROM Episode WHERE status IS NULL OR status = 'done'")
+    page = _at(rows[0].get("last")) if rows else None
+    sat = await exam.history(db, domain, 1)
+    sitting = _at(sat[-1]["created_at"]) if sat else None
+    out.update(last_page=page and page.isoformat(timespec="seconds"),
+               last_exam=sitting and sitting.isoformat(timespec="seconds"))
+    if not (await settings(db, domain))["enabled"]:
+        return out
+
+    def warn(kind: str, since: datetime, late: int, message: str) -> None:
+        out["warnings"].append({"kind": kind, "since": since.isoformat(timespec="seconds"), "hours": late,
+                                "message": message})
+    cycle, steer = await last_cycle(db, domain) or {}, await charter.get(db, domain)
+    # No page yet: since the last cycle, or the charter's confirmation (it starts the first research; a cycle that
+    # dies records nothing) — either should have read some.
+    began = page or _at(cycle.get("started_at")) or _at(steer.get("confirmed_at"))
+    if (late := _late(began, at, hours)) is not None:
+        warn("pages", began, late, f"No new page read for {_ago(late)} (last: {page.date().isoformat()})" if page
+             else f"No page read yet, {_ago(late)} after learning started")
+    paper = await exam.current(db, domain)
+    if paper and steer["status"] == charter.ACTIVE:
+        set_at = sitting or _at(paper.get("created_at"))   # never sat: since the exam was set
+        if (late := _late(set_at, at, hours)) is not None:
+            warn("exam", set_at, late, f"The exam was last sat {_ago(late)} ago ({sitting.date().isoformat()})"
+                 if sitting else f"The exam was set {_ago(late)} ago and never sat")
+    return out
 
 
 # ── Look ───────────────────────────────────────────────────────────────────

@@ -26,6 +26,14 @@ async def api_learning(domain_name: str, req: Request):
             "due": learning.due(s, datetime.now(timezone.utc), set())}
 
 
+@router.get("/domains/{domain_name}/learning/progress")
+async def api_progress(domain_name: str, req: Request):
+    """Whether the domain still learns: its last page and exam sitting, and a warning for each that is too old
+    (LEARNING_STALL_HOURS, default 72) while learning is on."""
+    auth.require(domain_name)
+    return await learning.progress(req.app.state.db, domain_name)
+
+
 @router.put("/domains/{domain_name}/learning")
 async def api_save(domain_name: str, changes: dict, req: Request):
     """Change the schedule (times HH:MM in `timezone`), curiosity (questions a cycle) or forget_after_days."""
