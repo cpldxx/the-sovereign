@@ -18,7 +18,7 @@ import httpx
 
 from agents.reporter import write_briefing
 from agents.summarizer import summarize
-from core import activity, auth, exam
+from core import activity, auth, exam, learning
 from core import database as kgdb
 from core.database import ArcadeDB
 from core.tracing import llm_usage, observe
@@ -83,12 +83,23 @@ def _ontology_gaps(changes: dict) -> list[dict]:
     return [{"kind": k.split(":", 1)[0], "name": k.split(":", 1)[1], "count": n} for k, n in gaps.most_common(10)]
 
 
+async def _stalls(db: ArcadeDB, domain: str) -> list[dict]:
+    """What has stopped (learning.progress): no new page read, or the exam not sat, for days, though every service is
+    up. A check that fails costs the report nothing."""
+    try:
+        return (await learning.progress(db, domain))["warnings"]
+    except Exception as e:
+        print(f"[Reporter] progress check failed: {type(e).__name__}: {e}", flush=True)
+        return []
+
+
 def _digest_text(domain: str, description: str, start: str, end: str, totals: dict, changes: dict,
-                 runs: list[dict] | None, gaps: list[dict], exam_line: str = "") -> str:
+                 runs: list[dict] | None, gaps: list[dict], exam_line: str = "", stalls: tuple | list = ()) -> str:
     lines = [f"DOMAIN: {domain} — {description}", f"PERIOD: {start} → {end} (UTC)",
              f"GRAPH NOW: {totals['entity_count']} entities, {totals['fact_count']} valid facts, "
              f"{totals['invalid_fact_count']} superseded, {totals['episode_count']} sources, "
-             f"{totals['pending_reviews']} pending reviews", *([exam_line] if exam_line else []), ""]
+             f"{totals['pending_reviews']} pending reviews", *([exam_line] if exam_line else []),
+             *(f"LEARNING STALLED (needs attention): {w['message']}" for w in stalls), ""]
 
     def section(title: str, items: list, fmt, cap: int) -> None:
         lines.append(f"{title} ({len(items)}{f', showing {cap}' if len(items) > cap else ''}):")
@@ -126,18 +137,21 @@ def _digest_text(domain: str, description: str, start: str, end: str, totals: di
 
 
 def _plain_briefing(stats: dict) -> tuple[str, str, str]:
-    """Fallback when nothing changed or the Reporter fails: the numbers, no prose."""
+    """Fallback when nothing changed or the Reporter fails: the numbers, no prose — and a learning stall, if any."""
     c = stats["changes"]
+    stalls = [w["message"] for w in stats.get("stalls") or []]
+    attention = "".join(f"\n- {m}" for m in stalls)
+    said = lambda first: " ".join([first, *(f"{m}." for m in stalls)])          # noqa: E731 — spoken, stalls last
     if not any(c.values()) and not stats["research"]["runs"]:
         line = f"No new knowledge in the last {stats['hours']} hours."
-        return line, line, line
+        return line, f"{line}\n\n## Needs attention{attention}" if stalls else line, said(line)
     headline = (f"{c['sources']} new sources: +{c['entities_created']} entities, +{c['facts_created']} facts, "
                 f"{c['facts_strengthened']} strengthened, {c['facts_invalidated']} superseded.")
     research = stats["research"]
     briefing = (f"## What changed\n- {headline}\n\n## Needs attention\n"
                 f"- {research['failed']} of {research['runs']} research runs failed\n"
-                f"- {stats['graph']['pending_reviews']} review items pending")
-    return headline, briefing, headline
+                f"- {stats['graph']['pending_reviews']} review items pending{attention}")
+    return headline, briefing, said(headline)
 
 
 async def prune_entities(db: ArcadeDB, domain: str, dry_run: bool = False) -> list[dict]:
@@ -196,12 +210,14 @@ async def build_report(db: ArcadeDB, domain: str, hours: int = 24, refresh: bool
                 "llm": await llm_usage(start, end, domain),
                 "graph": {k: totals[k] for k in ("entity_count", "fact_count", "invalid_fact_count",
                                                  "episode_count", "pending_reviews")},
+                # no new page, or the exam not sat, for days ({kind, since, hours, message}); the app shows them
+                "stalls": await _stalls(db, domain),
             }
             if any(stats["changes"].values()) or runs:
                 description = dom["config"].get("description") or domain
                 try:
                     b = await write_briefing(_digest_text(domain, description, start, end, totals, changes, runs, gaps,
-                                                          await exam.line(db, domain)))
+                                                          await exam.line(db, domain), stats["stalls"]))
                     headline, briefing, spoken = b.headline.strip(), b.briefing.strip(), b.spoken.strip()
                 except Exception as e:
                     print(f"[Reporter] failed: {type(e).__name__}: {e}", flush=True)

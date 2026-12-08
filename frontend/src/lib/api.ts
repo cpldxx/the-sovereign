@@ -115,6 +115,21 @@ export interface LearningCycle {
   exam?: { score: number; answered: number; partial: number; open: number; total: number };
 }
 
+/** A domain that stopped learning though every service is up (kg/core/learning.py progress). */
+export interface LearningStall {
+  kind: 'pages' | 'exam';
+  since: string;
+  hours: number;
+  message: string;
+}
+
+export interface LearningProgress {
+  last_page: string | null;
+  last_exam: string | null;
+  stall_hours: number;      // LEARNING_STALL_HOURS; 0: never warns
+  warnings: LearningStall[];
+}
+
 export interface LearningGaps {
   practice: string[];        // the charter's practice questions the graph couldn't answer at its last sitting
   weak: { entity: string; weak_facts: number }[];
@@ -461,6 +476,7 @@ export interface ReportStats {
   llm: { activity: string; calls: number; tokens: number; seconds: number }[] | null;
   ontology_gaps: { kind: 'type' | 'relation'; name: string; count: number }[];
   graph: { entity_count: number; fact_count: number; invalid_fact_count: number; episode_count: number; pending_reviews: number };
+  stalls?: LearningStall[];  // reports written before 2026-12-08 have none
   seconds: number;
 }
 
@@ -671,6 +687,8 @@ export const kg = {
       .then(r => r.settings),
 
   learningGaps: (id: string) => request<LearningGaps>(KG_API, `${d(id)}/learning/gaps`),
+
+  learningProgress: (id: string) => request<LearningProgress>(KG_API, `${d(id)}/learning/progress`),
 
   charter: (id: string) => request<CharterState & { brief: string }>(KG_API, `${d(id)}/charter`),
 

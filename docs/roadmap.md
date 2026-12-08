@@ -74,7 +74,7 @@ running the lab, labeling, or a decision.
 
 ### I3 · A progress check
 - [x] Warn when a domain has had no new page or exam for a set time, not only when a service is down (2026-12-07)
-- [ ] Shown in the app and the briefing
+- [x] Shown in the app and the briefing (2026-12-08)
 
 ### I4 · A fact audit
 - [ ] A stratified sample of stored facts (relation type, weight band, superseded, forgotten), exported

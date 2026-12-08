@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, Loader2, Newspaper, RefreshCw, Square, Volume2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, Loader2, Newspaper, RefreshCw, Square, TriangleAlert, Volume2 } from 'lucide-react';
 import { kg, LANGFUSE_URL, type Report, type ReportFact } from '../lib/api';
 import { Markdown } from '../components/Markdown';
 import { canSpeak, speak, stopSpeaking } from '../lib/voice';
@@ -112,6 +112,15 @@ function ReportView({ domain, summary, onHighlight, onSelect }: {
         <Stat label="research runs" value={s.research.runs} />
         <Stat label="runs failed" value={s.research.failed} tone="bad" />
       </div>
+
+      {s.stalls && s.stalls.length > 0 && (
+        <div className="space-y-0.5 rounded-md border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-[11.5px] text-bad"
+          title="The domain stopped learning, though its services may all be up: see the Researcher's runs and Settings › Learning">
+          {s.stalls.map(w => (
+            <p key={w.kind} className="flex items-start gap-1.5"><TriangleAlert size={12} className="mt-0.5 shrink-0" /> {w.message}</p>
+          ))}
+        </div>
+      )}
 
       <Markdown>{r.briefing}</Markdown>
 

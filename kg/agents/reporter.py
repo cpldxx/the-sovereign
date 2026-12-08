@@ -37,7 +37,8 @@ a DIGEST of what changed in its knowledge graph over the period. Write in {langu
   "## What changed" — the most significant new and updated knowledge, grouped by theme; cite numbers and dates.
   "## Signals to watch" — superseded facts (what changed from what), facts confirmed by more sources, weak
   signals (weight < 0.5) worth following. Skip the section if there are none.
-  "## Needs attention" — failed research runs, unreadable or partial sources, pending review items, and
+  "## Needs attention" — first any LEARNING STALLED line (the domain stopped reading pages or sitting its exam:
+  say it as the digest does), then failed research runs, unreadable or partial sources, pending review items, and
   ontology gaps that recur (a missing type or relation many items needed: suggest adding it). Skip the section if
   there is nothing.
 - spoken: 3-5 natural sentences for text-to-speech — no markdown, no URLs, no uids; numbers as digits.

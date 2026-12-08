@@ -1,7 +1,24 @@
-import { useState } from 'react';
-import { Loader2, Trash2, Users } from 'lucide-react';
-import type { DomainDetail, User } from '../lib/api';
+import { useEffect, useState } from 'react';
+import { Loader2, Trash2, TriangleAlert, Users } from 'lucide-react';
+import { kg, type DomainDetail, type LearningStall, type User } from '../lib/api';
 import { MembersDialog } from './MembersDialog';
+
+/** Whether the domain still learns: a warning when it read no new page, or did not sit its exam, for days — the
+ * stall no service's health dot shows. Checked when the domain loads or its counts change, and every 5 minutes. */
+function useStalls(domain: string, version: number): LearningStall[] {
+  // Kept with the domain they were read for: another domain's warnings never show, a recheck doesn't blink.
+  const [seen, setSeen] = useState<{ domain: string; stalls: LearningStall[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    // A failed check shows nothing: the sidebar already says when a service is down.
+    const check = () => kg.learningProgress(domain)
+      .then(p => { if (alive) setSeen({ domain, stalls: p.warnings }); }).catch(() => {});
+    void check();
+    const t = setInterval(check, 300_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [domain, version]);
+  return seen?.domain === domain ? seen.stalls : [];
+}
 
 function Stat({ label, value }: { label: string; value: string | number }) {
   return (
@@ -12,9 +29,10 @@ function Stat({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-export function DomainHeader({ detail, me, onDelete, onLeft }: {
+export function DomainHeader({ detail, me, version, onDelete, onLeft }: {
   detail: DomainDetail;
   me: User;
+  version: number;
   onDelete: () => Promise<void>;
   onLeft: () => Promise<void>;
 }) {
@@ -23,6 +41,7 @@ export function DomainHeader({ detail, me, onDelete, onLeft }: {
   const [sharing, setSharing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { stats, role } = detail;
+  const stalls = useStalls(detail.domain, version);
 
   return (
     <header className="flex items-center gap-6 border-b border-line px-5 py-3">
@@ -39,6 +58,16 @@ export function DomainHeader({ detail, me, onDelete, onLeft }: {
       {!detail.ontology_generated && (
         <span className="flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] text-accent">
           <Loader2 size={11} className="animate-spin" /> generating ontology
+        </span>
+      )}
+
+      {stalls.length > 0 && (
+        <span role="status" className="flex min-w-0 max-w-[300px] items-center gap-1.5 rounded-full border border-bad/30 bg-bad/10 px-2.5 py-1 text-[11px] text-bad"
+          title={[...stalls.map(w => w.message), "The services can all be up while nothing is learned: see the Researcher's runs and Settings › Learning"].join('\n')}>
+          <TriangleAlert size={11} className="shrink-0" />
+          <span className="truncate">
+            {stalls.length === 1 ? stalls[0].message : 'Not learning: no new pages, exam not sat'}
+          </span>
         </span>
       )}
 

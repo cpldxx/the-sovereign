@@ -27,6 +27,9 @@ Right — three tabs:
 - **Voice** (in the Head tab) — press the mic and just talk: local speech recognition (Whisper on the Apple GPU, ~1 s) and a local voice (macOS) — nothing leaves this machine. Pauses end your turn; the Head answers in a few spoken sentences (the full answer stays on screen), says "let me check" while it works, and stops when you talk over it. Once a day it opens with the daily briefing. Optional wake word ("Sovereign, …" / "Jarvis, …").
 - **Briefing** — the briefing each learning cycle writes: what the graph learned, what changed (superseded and
   confirmed facts), what needs attention; read it aloud, highlight its entities in the graph, or write one now.
+  A domain that stopped learning though every service is up — no new page read, or the exam not sat, for
+  `LEARNING_STALL_HOURS` (default 72) — is named first under "needs attention", and the same warning sits in the
+  domain's header until it learns again (`GET /domains/{d}/learning/progress`).
 - **Settings** — *Learning*: when the graph learns by itself, how many questions it pursues, how long an unconfirmed
   weak fact may wait (below). *Ontology*: the domain's grammar with per-type counts; edit it or have the
   Ontologist regenerate it. *Review*: the ambiguous writes (weak facts, possible merges and links) — the Head

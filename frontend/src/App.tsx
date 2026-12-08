@@ -216,7 +216,7 @@ function Workspace({ me, onSignOut }: { me: User; onSignOut: () => Promise<void>
 
         {active && detail && (
           <>
-            <DomainHeader detail={detail} me={me} onDelete={() => deleteDomain(active)} onLeft={loadDomains} />
+            <DomainHeader detail={detail} me={me} version={version} onDelete={() => deleteDomain(active)} onLeft={loadDomains} />
 
             <div className="flex min-h-0 flex-1 max-lg:flex-col max-lg:overflow-y-auto">
               <section className="relative flex min-w-0 flex-col border-line lg:flex-1 lg:border-r max-lg:h-[56vh] max-lg:min-h-[320px] max-lg:shrink-0 max-lg:border-b">
