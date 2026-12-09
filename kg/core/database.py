@@ -17,6 +17,7 @@ One ArcadeDB database per domain:
                           stats (JSON), digest (JSON)
     ChatTurn   (document) one side of a person's conversation with the Head (core/chat.py)
     Setting    (document) a domain setting by key, e.g. "learning" (core/learning.py)
+    FactAudit  (document) a stratified sample of the facts for people to label (core/audit.py)
 
 A synapse's strength is a noisy-OR over its independent sources:
     weight = 1 - disbelief,  disbelief = Π (1 - reliability of each distinct source)
@@ -90,6 +91,9 @@ CREATE INDEX IF NOT EXISTS ON ChatTurn (user) NOTUNIQUE;
 CREATE DOCUMENT TYPE ExamRun IF NOT EXISTS;
 CREATE PROPERTY ExamRun.uid IF NOT EXISTS STRING;
 CREATE INDEX IF NOT EXISTS ON ExamRun (uid) UNIQUE;
+CREATE DOCUMENT TYPE FactAudit IF NOT EXISTS;
+CREATE PROPERTY FactAudit.uid IF NOT EXISTS STRING;
+CREATE INDEX IF NOT EXISTS ON FactAudit (uid) UNIQUE;
 CREATE DOCUMENT TYPE SearchText IF NOT EXISTS;
 CREATE PROPERTY SearchText.uid IF NOT EXISTS STRING;
 CREATE INDEX IF NOT EXISTS ON SearchText (uid) UNIQUE;

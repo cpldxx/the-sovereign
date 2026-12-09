@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.transport_security import TransportSecuritySettings
 
+from api.audit import router as audit_router
 from api.auth import router as auth_router
 from api.charter import router as charter_router
 from api.chat import router as chat_router
@@ -119,6 +120,7 @@ app.include_router(chat_router)
 app.include_router(learning_router)
 app.include_router(charter_router)
 app.include_router(exam_router)
+app.include_router(audit_router)
 app.include_router(synthesis_router)
 app.include_router(system_router)
 
