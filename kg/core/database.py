@@ -705,6 +705,17 @@ async def get_episodes(db: ArcadeDB, domain: str, uids: list[str]) -> list[dict]
     ))
 
 
+async def episode_page(db: ArcadeDB, domain: str, uid: str) -> dict | None:
+    """One episode with its whole text."""
+    rows = await db.cypher(
+        domain,
+        "MATCH (ep:Episode {uid: $uid}) RETURN ep.uid AS uid, ep.source AS source, ep.title AS title, "
+        "ep.content AS content, ep.content_status AS content_status, ep.tier AS tier, ep.created_at AS created_at",
+        uid=uid,
+    )
+    return _tiered(rows)[0] if rows else None
+
+
 async def get_entities(db: ArcadeDB, domain: str, uids: list[str]) -> list[dict]:
     if not uids:
         return []

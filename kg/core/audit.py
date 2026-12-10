@@ -11,11 +11,16 @@ yet; the exam measures answers, not what the graph holds.
              or the whole graph is the labels weighted by it, not their plain share
     kept     each sample is a FactAudit document: every stratum (sampled or not) with its size, and each drawn fact
              with the pages it rests on. A new sample never replaces an older one, and labels go on the facts
-    export   JSON, or CSV for a spreadsheet: one row per fact, its pages' addresses, empty label and note columns
+    label    a person marks a drawn fact correct, wrong or unsure, with a note, after reading the pages it rests on
+             (GET /domains/{d}/episodes/{uid}); the label goes on the fact in its audit, with who and when, and is
+             cleared with null. One audit's labels are written one at a time, so two at once don't lose either
+    export   JSON, or CSV for a spreadsheet: one row per fact, its pages' addresses, its label and note (empty when
+             not labeled yet)
 
 Forgotten facts whose entities were deleted with them (learning.forget) are gone, so they cannot be drawn.
 """
 
+import asyncio
 import csv
 import io
 import math
@@ -33,6 +38,8 @@ SIZE = 200          # facts drawn by default: what one person labels in a sittin
 BANDS = (0.5, 0.7, 0.85, 0.95)
 SOURCES_SHOWN = 5   # pages listed per fact (its first sources); `evidence` says how many there are
 AUDIT_JSON = ("bands", "strata", "items")
+LABELS = ("correct", "wrong", "unsure")
+NOTE_MAX = 1000
 CSV_COLUMNS = ("uid", "relation", "status", "band", "weight", "evidence", "represents", "source_name", "fact",
                "target_name", "invalid_reason", "pages", "label", "note")
 
@@ -138,6 +145,31 @@ async def draw(db: ArcadeDB, domain: str, size: int = SIZE, seed: int | None = N
 async def latest(db: ArcadeDB, domain: str) -> dict | None:
     rows = await kgdb.find_docs(db, domain, "FactAudit", AUDIT_JSON, limit=1)
     return rows[0] if rows else None
+
+
+_writing: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+async def label(db: ArcadeDB, domain: str, audit_uid: str, fact_uid: str, value: str | None, note: str = "",
+                by: str = "") -> dict:
+    """Label one of an audit's facts (correct, wrong, unsure; None clears it) and return the fact as now kept. The
+    audit is read and written whole, under a lock per audit: of two labels at once, both are kept."""
+    if value is not None and value not in LABELS:
+        raise AuditError(f"A label is one of {', '.join(LABELS)}")
+    async with _writing.setdefault((domain, audit_uid), asyncio.Lock()):
+        found = await kgdb.get_doc(db, domain, "FactAudit", audit_uid, AUDIT_JSON)
+        if not found:
+            raise LookupError("No such fact audit")
+        item = next((i for i in found.get("items") or [] if i.get("uid") == fact_uid), None)
+        if item is None:
+            raise LookupError("This fact is not in the audit")
+        for k in ("label", "note", "labeled_by", "labeled_at"):
+            item.pop(k, None)
+        if value is not None:
+            item.update(label=value, note=note.strip()[:NOTE_MAX], labeled_by=by, labeled_at=kgdb.now())
+        if not await kgdb.update_doc(db, domain, "FactAudit", audit_uid, {"items": found["items"]}, AUDIT_JSON):
+            raise LookupError("No such fact audit")
+    return item
 
 
 def _cell(value) -> str | float | int:

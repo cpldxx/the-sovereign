@@ -12,6 +12,11 @@ from core import audit, auth
 router = APIRouter(tags=["audit"])
 
 
+class Label(BaseModel):
+    label: Literal["correct", "wrong", "unsure"] | None    # null clears it
+    note: str = Field(default="", max_length=audit.NOTE_MAX)
+
+
 class Draw(BaseModel):
     size: int = Field(default=audit.SIZE, ge=10, le=1000)   # facts to draw
     seed: int | None = Field(default=None, ge=0)            # the same seed on the same graph draws the same sample
@@ -40,3 +45,14 @@ async def api_audit(domain_name: str, req: Request, format: Literal["json", "csv
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{domain_name}-fact-audit-{(found.get('created_at') or '')[:10]}.csv")
     return PlainTextResponse(audit.to_csv(found), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.put("/domains/{domain_name}/audit/{audit_uid}/facts/{fact_uid}")
+async def api_label(domain_name: str, audit_uid: str, fact_uid: str, body: Label, req: Request):
+    """Label one of the audit's facts: correct, wrong or unsure (null clears it), with a note. Returns the fact."""
+    me = auth.require(domain_name, "editor")
+    try:
+        return await audit.label(req.app.state.db, domain_name, audit_uid, fact_uid, body.label, body.note,
+                                 by=me.user["uid"] if me.user else "service")
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))

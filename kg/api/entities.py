@@ -34,6 +34,16 @@ async def list_episodes(domain_name: str, req: Request, limit: int = Query(50, g
     return {"episodes": await kgdb.list_episodes(req.app.state.db, domain_name, limit)}
 
 
+@router.get("/{domain_name}/episodes/{uid}")
+async def get_episode(domain_name: str, uid: str, req: Request):
+    """One source page as the graph read it: address, title, tier and its whole text."""
+    _require(domain_name)
+    page = await kgdb.episode_page(req.app.state.db, domain_name, uid)
+    if not page:
+        raise HTTPException(status_code=404, detail=f"Episode {uid} not found")
+    return page
+
+
 @router.get("/{domain_name}/facts")
 async def api_facts(domain_name: str, req: Request, uids: str = ""):
     """Facts by uid (comma-separated, at most 200) — e.g. the facts a report or an answer rests on."""

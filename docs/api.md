@@ -22,6 +22,7 @@ Every service's routes. Every endpoint but `/health` and the sign-in ones needs 
 | `GET` | `/graph/{domain}` | Entities + facts (superseded ones marked `valid: false`) |
 | `GET` | `/domains/{domain}/entities/{uid}` | One entity: facts (with history) + source episodes |
 | `GET` | `/domains/{domain}/episodes` | Ingested sources, newest first |
+| `GET` | `/domains/{domain}/episodes/{uid}` | One source page as the graph read it: address, title, tier, its whole text |
 | `POST` | `/domains/{domain}/sources` | Which URLs research skips `{urls, held_only?}`: read already, or held out by the exam (`held_only`: only those) |
 | `POST` | `/domains/{domain}/held-out` | Whether a page read is an exam source or a copy of one `{url, text}` → `{held_out}` — for report runs, which ingest nothing |
 | `GET` / `POST` | `/domains/{domain}/reviews`, `/reviews/{uid}` | Head review queue / decide `{approve, note}` |
@@ -31,7 +32,8 @@ Every service's routes. Every endpoint but `/health` and the sign-in ones needs 
 | `POST` | `/domains/{domain}/charter/draft`, `/charter/confirm`, `/charter/suggestions/{uid}` | Draft it from interview notes `{notes}` / confirm it — the first time this starts the first deep research / take or leave a suggestion `{accept}` |
 | `GET` / `POST` | `/domains/{domain}/exam` | The exam (its questions), the latest sitting with every answer, the score history / sit it now `{wait?}` (skipped without a charter) |
 | `GET` / `POST` | `/domains/{domain}/exam/compare` | The latest comparison `{running, comparison}` (`?format=markdown`: as tables) / every answerer sits the exam at one sitting, one after the other `{kind?, wait?}` — the graph, the model alone, plain RAG, live search, one-shot reports |
-| `GET` / `POST` | `/domains/{domain}/audit` | The latest fact audit `{audit}` (`?format=csv`: one row per fact, its pages, empty label and note columns) / draw a new one `{size: 200, seed?}`: a sample of the stored facts stratified by relation type, weight band and status (valid, superseded, forgotten), each fact with the share of the graph it `represents` and the pages it rests on; kept, never replacing an older one |
+| `GET` / `POST` | `/domains/{domain}/audit` | The latest fact audit `{audit}` (`?format=csv`: one row per fact, its pages, its label and note) / draw a new one `{size: 200, seed?}`: a sample of the stored facts stratified by relation type, weight band and status (valid, superseded, forgotten), each fact with the share of the graph it `represents` and the pages it rests on; kept, never replacing an older one |
+| `PUT` | `/domains/{domain}/audit/{audit}/facts/{fact}` | Label one of an audit's facts `{label: correct \| wrong \| unsure \| null, note?}` (null clears it); kept on the fact with who and when, and returned |
 | `GET` / `POST` | `/domains/{domain}/synthesis` | The living review: a page per core question with its cited points and key sources / rewrite the changed pages `{wait?, force?}` |
 | `GET` | `/domains/{domain}/team` | The Head's agents: role, tasks (inputs), state (working / queued / idle), the Head's unread count |
 | `GET` | `/domains/{domain}/threads`, `/threads/{uid}` | Conversations between the Head and its agents (`?agent=`) / one with every message |

@@ -114,8 +114,10 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   (below 0.5, 0.5–0.7, 0.7–0.85, 0.85–0.95, from 0.95) and status: valid, superseded, or forgotten. Every stratum gets
   one fact first, the rest go by the square root of its size, and each fact says how many of the graph's facts it
   stands for, so labels weighted by it give a band's precision, or the whole graph's. The sample is kept with its seed
-  and the pages each fact rests on, and exported as CSV for labeling (`GET …/audit?format=csv`). Forgotten facts whose
-  entities were deleted with them can't be drawn.
+  and the pages each fact rests on, and exported as CSV for labeling (`GET …/audit?format=csv`). A person reads a fact's
+  pages whole (`GET …/episodes/{uid}`) and labels it correct, wrong or unsure, with a note (`PUT
+  …/audit/{audit}/facts/{fact}`); the label stays on the fact in its audit, and the CSV carries it. Forgotten facts
+  whose entities were deleted with them can't be drawn.
 - **Papers first, and every source weighed by what it is.** The Researcher searches the scholarly literature —
   OpenAlex (every field), arXiv and PubMed, official APIs with abstracts and open-access full text — with
   `paper_search` / `read_paper`, beside `web_search` / `web_fetch`. Every source gets a tier from its URL

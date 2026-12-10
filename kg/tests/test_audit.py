@@ -139,3 +139,68 @@ def test_the_export_has_a_row_per_fact_with_its_pages_and_no_formula_a_spreadshe
 def test_drawing_a_sample_takes_an_editor_and_reading_it_a_viewer():
     assert auth.needed("POST", "/domains/d/audit") == ("d", "editor")
     assert auth.needed("GET", "/domains/d/audit") == ("d", "viewer")
+
+
+def _kept(monkeypatch, items):
+    """An audit kept in memory; get_doc yields before answering, as a database call would."""
+    import asyncio
+    import copy
+    import json
+    kept = {"audit_1": {"uid": "audit_1", "items": items}}
+
+    async def get_doc(db, domain, type_, uid, json_fields=()):
+        assert type_ == "FactAudit" and json_fields == audit.AUDIT_JSON
+        await asyncio.sleep(0)
+        return copy.deepcopy(kept.get(uid))
+
+    async def update_doc(db, domain, type_, uid, changes, json_fields=()):
+        await asyncio.sleep(0)
+        kept[uid] = {**kept[uid], **json.loads(json.dumps(changes))}
+        return True
+    monkeypatch.setattr(kgdb, "get_doc", get_doc)
+    monkeypatch.setattr(kgdb, "update_doc", update_doc)
+    return kept
+
+
+async def test_a_label_goes_on_the_fact_in_its_audit_with_who_and_when_and_clears(monkeypatch):
+    kept = _kept(monkeypatch, [{"uid": "f_1", "fact": "A supplies B"}, {"uid": "f_2", "fact": "B uses C"}])
+    item = await audit.label(None, "d", "audit_1", "f_1", "wrong", "  the page says the reverse  ", by="u_1")
+    assert (item["label"], item["note"], item["labeled_by"]) == ("wrong", "the page says the reverse", "u_1")
+    assert kept["audit_1"]["items"][0] == item and "label" not in kept["audit_1"]["items"][1]
+    row = dict(zip(audit.CSV_COLUMNS, list(csv.reader(io.StringIO(audit.to_csv(kept["audit_1"]))))[1]))
+    assert (row["label"], row["note"]) == ("wrong", "the page says the reverse")
+    cleared = await audit.label(None, "d", "audit_1", "f_1", None)
+    assert not {"label", "note", "labeled_by", "labeled_at"} & cleared.keys()
+    assert kept["audit_1"]["items"][0] == {"uid": "f_1", "fact": "A supplies B"}
+
+
+async def test_labels_written_at_once_are_both_kept(monkeypatch):
+    import asyncio
+    kept = _kept(monkeypatch, [{"uid": "f_1"}, {"uid": "f_2"}])
+    await asyncio.gather(audit.label(None, "d", "audit_1", "f_1", "correct"),
+                         audit.label(None, "d", "audit_1", "f_2", "unsure"))
+    assert [i.get("label") for i in kept["audit_1"]["items"]] == ["correct", "unsure"]
+
+
+async def test_a_label_needs_a_known_value_audit_and_fact(monkeypatch):
+    _kept(monkeypatch, [{"uid": "f_1"}])
+    with pytest.raises(audit.AuditError):
+        await audit.label(None, "d", "audit_1", "f_1", "maybe")
+    with pytest.raises(LookupError):
+        await audit.label(None, "d", "audit_9", "f_1", "correct")
+    with pytest.raises(LookupError):
+        await audit.label(None, "d", "audit_1", "f_9", "correct")
+
+
+async def test_a_page_is_served_whole_with_its_tier():
+    class DB:
+        async def cypher(self, domain, query, **params):
+            assert "ep.content AS content" in query and params == {"uid": "ep_1"}
+            return [{"uid": "ep_1", "source": "https://arxiv.org/abs/1", "content": "Whole text."}]
+    page = await kgdb.episode_page(DB(), "d", "ep_1")
+    assert page["content"] == "Whole text." and page["tier"]
+
+
+def test_labeling_takes_an_editor_and_reading_a_page_a_viewer():
+    assert auth.needed("PUT", "/domains/d/audit/audit_1/facts/f_1") == ("d", "editor")
+    assert auth.needed("GET", "/domains/d/episodes/ep_1") == ("d", "viewer")
