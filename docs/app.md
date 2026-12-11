@@ -35,7 +35,10 @@ Right — three tabs:
   Ontologist regenerate it. *Review*: the ambiguous writes (weak facts, possible merges and links) — the Head
   decides them by itself every 30 min (`HEAD_REVIEW_EVERY_MINUTES`, a sweep of at most `HEAD_REVIEW_MINUTES`,
   default 10) and every night before the report (at most `NIGHTLY_REVIEW_MINUTES`, default 45 per domain), with its
-  notes on a thread; "Head review" makes it decide now, and you can still overrule one.
+  notes on a thread; "Head review" makes it decide now, and you can still overrule one. *Audit*: draw a sample of
+  the stored facts and label them one at a time — each fact beside the pages it rests on, read whole, with its two
+  entities marked — correct, wrong or unsure, with a note (keys 1 / 2 / 3, arrows to move). The fact's weight, band
+  and status stay hidden while you label, so they don't sway it; the CSV export has them, with the labels.
 - **Status** — KG API / ArcadeDB / Hermes / Research / search + crawler health in the sidebar, plus a link to the LangFuse traces when tracing is on (admins).
 - **Accounts** — sign in; Members (header) shares a domain with other accounts as viewer / editor / owner; Account (sidebar) changes the password, makes API tokens for MCP clients and, for admins, invite links.
 

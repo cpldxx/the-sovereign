@@ -116,8 +116,9 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   stands for, so labels weighted by it give a band's precision, or the whole graph's. The sample is kept with its seed
   and the pages each fact rests on, and exported as CSV for labeling (`GET …/audit?format=csv`). A person reads a fact's
   pages whole (`GET …/episodes/{uid}`) and labels it correct, wrong or unsure, with a note (`PUT
-  …/audit/{audit}/facts/{fact}`); the label stays on the fact in its audit, and the CSV carries it. Forgotten facts
-  whose entities were deleted with them can't be drawn.
+  …/audit/{audit}/facts/{fact}`), in the app under Settings › Audit, blind to the fact's weight and band; the label
+  stays on the fact in its audit, and the CSV carries it. Forgotten facts whose entities were deleted with them can't
+  be drawn.
 - **Papers first, and every source weighed by what it is.** The Researcher searches the scholarly literature —
   OpenAlex (every field), arXiv and PubMed, official APIs with abstracts and open-access full text — with
   `paper_search` / `read_paper`, beside `web_search` / `web_fetch`. Every source gets a tier from its URL

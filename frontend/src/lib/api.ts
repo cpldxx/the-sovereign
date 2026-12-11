@@ -392,6 +392,43 @@ export interface QueryResult {
   episodes: Episode[];
 }
 
+/** One source page as the graph read it, with its whole text. */
+export interface EpisodePage extends Episode {
+  content: string;
+}
+
+export type AuditLabel = 'correct' | 'wrong' | 'unsure';
+
+/** A fact drawn for the audit (kg/core/audit.py), with the pages it rests on and, once a person labeled it, the label. */
+export interface AuditItem {
+  uid: string;
+  fact: string;
+  source_name: string;
+  target_name: string;
+  relation: string;
+  band: string;             // e.g. "0.70-0.85"
+  status: 'valid' | 'superseded' | 'forgotten';
+  represents: number;       // how many of the graph's facts this one stands for
+  weight: number;
+  evidence?: number;
+  invalid_reason?: string | null;
+  sources: Episode[];
+  label?: AuditLabel;
+  note?: string;
+  labeled_by?: string;
+  labeled_at?: string;
+}
+
+export interface FactAudit {
+  uid: string;
+  created_at: string;
+  seed: number;
+  size: number;
+  population: number;       // facts in the graph when it was drawn
+  sampled: number;
+  items: AuditItem[];
+}
+
 export interface Review {
   uid: string;
   kind: 'fact' | 'merge' | 'link';
@@ -651,6 +688,21 @@ export const kg = {
 
   decide: (id: string, uid: string, approve: boolean, note = '') =>
     request<{ resolution: string }>(KG_API, `${d(id)}/reviews/${encodeURIComponent(uid)}`, json({ approve, note })),
+
+  episodePage: (id: string, uid: string) => request<EpisodePage>(KG_API, `${d(id)}/episodes/${encodeURIComponent(uid)}`),
+
+  /** The latest fact audit (null before the first). */
+  audit: (id: string) => request<{ audit: FactAudit | null }>(KG_API, `${d(id)}/audit`).then(r => r.audit),
+
+  /** Draw a new sample of the stored facts and keep it; it becomes the latest. */
+  drawAudit: (id: string) => request<FactAudit>(KG_API, `${d(id)}/audit`, json({})),
+
+  /** Label one of the audit's facts (null clears the label and its note); returns the fact as kept. */
+  labelAuditFact: (id: string, audit: string, fact: string, label: AuditLabel | null, note = '') =>
+    request<AuditItem>(KG_API, `${d(id)}/audit/${encodeURIComponent(audit)}/facts/${encodeURIComponent(fact)}`,
+      { method: 'PUT', body: JSON.stringify({ label, note }) }),
+
+  auditCsvUrl: (id: string) => `${KG_API}${d(id)}/audit?format=csv`,
 
   query: (id: string, query: string, k: number) =>
     request<QueryResult>(KG_API, `${d(id)}/query`, json({ query, k })),

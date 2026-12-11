@@ -78,9 +78,9 @@ running the lab, labeling, or a decision.
 
 ### I4 · A fact audit
 - [x] A stratified sample of stored facts (relation type, weight band, superseded, forgotten), exported (2026-12-09)
-- [ ] A labeling view in the app: correct / wrong / unsure, with the source page beside the fact
+- [x] A labeling view in the app: correct / wrong / unsure, with the source page beside the fact (2026-12-11)
   - [x] Labels kept on the audit's facts, with a note, who and when; the pages they rest on readable whole (2026-12-10)
-  - [ ] The view in the app: one fact at a time, its pages beside it, correct / wrong / unsure and a note
+  - [x] The view in the app: one fact at a time, its pages beside it, correct / wrong / unsure and a note (2026-12-11)
 - [ ] Precision per band from the labels
 - [ ] *(owner)* Label about 200 facts
 
