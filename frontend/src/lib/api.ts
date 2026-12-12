@@ -429,6 +429,28 @@ export interface FactAudit {
   items: AuditItem[];
 }
 
+/** Precision over a group of facts, from the audit's labels (kg/core/audit.py `precision`); null until a label decides. */
+export interface AuditScore {
+  facts: number;
+  sampled: number;
+  correct: number;
+  wrong: number;
+  unsure: number;
+  covered: number;
+  precision: number | null;
+  low: number | null;
+  high: number | null;
+}
+
+export interface AuditPrecision {
+  audit: string;
+  sampled: number;
+  labeled: number;
+  overall: AuditScore;
+  bands: (AuditScore & { band: string })[];
+  statuses: (AuditScore & { status: string })[];
+}
+
 export interface Review {
   uid: string;
   kind: 'fact' | 'merge' | 'link';
@@ -701,6 +723,10 @@ export const kg = {
   labelAuditFact: (id: string, audit: string, fact: string, label: AuditLabel | null, note = '') =>
     request<AuditItem>(KG_API, `${d(id)}/audit/${encodeURIComponent(audit)}/facts/${encodeURIComponent(fact)}`,
       { method: 'PUT', body: JSON.stringify({ label, note }) }),
+
+  /** What the latest audit's labels say so far: precision of the valid facts, per weight band and per status. */
+  auditPrecision: (id: string) =>
+    request<{ precision: AuditPrecision | null }>(KG_API, `${d(id)}/audit/precision`).then(r => r.precision),
 
   auditCsvUrl: (id: string) => `${KG_API}${d(id)}/audit?format=csv`,
 

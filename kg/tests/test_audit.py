@@ -204,3 +204,75 @@ async def test_a_page_is_served_whole_with_its_tier():
 def test_labeling_takes_an_editor_and_reading_a_page_a_viewer():
     assert auth.needed("PUT", "/domains/d/audit/audit_1/facts/f_1") == ("d", "editor")
     assert auth.needed("GET", "/domains/d/episodes/ep_1") == ("d", "viewer")
+
+
+def _labeled():
+    """Two valid strata and a superseded one; labels as a person left them part-way."""
+    def items(prefix, n, band, status, labels):
+        return [{"uid": f"{prefix}{i}", "relation": "supplies", "band": band, "status": status,
+                 **({"label": labels[i]} if i < len(labels) else {})} for i in range(n)]
+    strata = [
+        {"relation": "supplies", "band": "0.00-0.50", "status": "valid", "facts": 10, "sampled": 4},
+        {"relation": "supplies", "band": "0.85-0.95", "status": "valid", "facts": 90, "sampled": 12},
+        {"relation": "supplies", "band": "0.70-0.85", "status": "superseded", "facts": 4, "sampled": 3},
+        {"relation": "uses", "band": "0.85-0.95", "status": "valid", "facts": 20, "sampled": 0},    # none drawn
+    ]
+    return {"uid": "audit_1", "strata": strata, "items": [
+        *items("w", 4, "0.00-0.50", "valid", ["correct", "wrong", "wrong", "correct"]),
+        *items("v", 12, "0.85-0.95", "valid", ["correct"] * 9 + ["wrong", "unsure"]),         # one not labeled yet
+        *items("s", 3, "0.70-0.85", "superseded", ["unsure"]),
+    ]}
+
+
+def test_precision_weighs_each_stratum_by_the_facts_it_holds_not_by_the_labels_it_got():
+    p = audit.precision(_labeled())
+    assert (p["audit"], p["sampled"], p["labeled"]) == ("audit_1", 19, 16)
+    weak, strong = p["bands"]
+    assert (weak["band"], weak["precision"], weak["correct"], weak["wrong"], weak["covered"]) == ("0.00-0.50", 0.5, 2, 2, 1.0)
+    # The strong band: 9 of 10 decided in the stratum that was labeled; the 20 facts of the one not drawn aren't covered.
+    assert (strong["band"], strong["facts"], strong["precision"], strong["unsure"]) == ("0.85-0.95", 110, 0.9, 1)
+    assert strong["covered"] == round(90 / 110, 4)
+    # Overall: (90 x 0.9 + 10 x 0.5) / 100, not the plain share of the labels (11 of 14).
+    overall = p["overall"]
+    assert (overall["facts"], overall["sampled"], overall["precision"]) == (120, 16, 0.86)
+    assert overall["covered"] == round(100 / 120, 4)
+    assert [s["status"] for s in p["statuses"]] == ["valid", "superseded"]
+    assert p["statuses"][0] == {"status": "valid", **overall}
+
+
+def test_precision_comes_with_a_range_that_narrows_as_labels_come_in():
+    overall = audit.precision(_labeled())["overall"]
+    # 100^2 / (90^2 / 10 + 10^2 / 4) = 11.98 effective labels.
+    low, high = audit._wilson(0.86, 10000 / 835)
+    assert (overall["low"], overall["high"]) == (round(low, 4), round(high, 4))
+    assert 0.5 < overall["low"] < 0.86 < overall["high"] < 1.0
+    assert audit._wilson(0.5, 100) == pytest.approx((0.404, 0.596), abs=0.001)             # the textbook value
+    more = _labeled()
+    more["items"] += [{"uid": f"m{i}", "relation": "supplies", "band": "0.85-0.95", "status": "valid",
+                       "label": "correct" if i % 10 else "wrong"} for i in range(40)]
+    wider = overall["high"] - overall["low"]
+    again = audit.precision(more)["overall"]
+    assert again["precision"] == 0.86 and again["high"] - again["low"] < wider
+
+
+def test_no_decided_label_gives_no_precision():
+    p = audit.precision(_labeled())
+    held = p["statuses"][1]                                     # superseded: one label, unsure
+    assert (held["unsure"], held["covered"], held["precision"], held["low"], held["high"]) == (1, 0.0, None, None, None)
+    bare = _labeled()
+    for item in bare["items"]:
+        item.pop("label", None)
+    p = audit.precision(bare)
+    assert p["labeled"] == 0 and p["overall"]["precision"] is None and len(p["bands"]) == 2
+    assert audit.precision({"uid": "a", "strata": [], "items": []})["overall"]["facts"] == 0
+
+
+def test_reading_the_precision_takes_a_viewer():
+    assert auth.needed("GET", "/domains/d/audit/precision") == ("d", "viewer")
+
+
+def test_a_sliver_left_out_never_reads_as_fully_covered():
+    strata = [{"facts": 99999, "sampled": 5, "correct": 5, "wrong": 0, "unsure": 0},
+              {"facts": 1, "sampled": 0, "correct": 0, "wrong": 0, "unsure": 0}]
+    assert audit._estimate(strata)["covered"] == 0.9999
+    assert audit._estimate(strata[:1])["covered"] == 1.0

@@ -47,6 +47,15 @@ async def api_audit(domain_name: str, req: Request, format: Literal["json", "csv
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@router.get("/domains/{domain_name}/audit/precision")
+async def api_precision(domain_name: str, req: Request):
+    """What the latest sample's labels say so far ({precision}; null before the first sample): the precision of the
+    valid facts, as a whole and per weight band, and per status."""
+    auth.require(domain_name)
+    found = await audit.latest(req.app.state.db, domain_name)
+    return {"precision": audit.precision(found) if found else None}
+
+
 @router.put("/domains/{domain_name}/audit/{audit_uid}/facts/{fact_uid}")
 async def api_label(domain_name: str, audit_uid: str, fact_uid: str, body: Label, req: Request):
     """Label one of the audit's facts: correct, wrong or unsure (null clears it), with a note. Returns the fact."""

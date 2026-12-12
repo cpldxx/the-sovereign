@@ -117,8 +117,12 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   and the pages each fact rests on, and exported as CSV for labeling (`GET …/audit?format=csv`). A person reads a fact's
   pages whole (`GET …/episodes/{uid}`) and labels it correct, wrong or unsure, with a note (`PUT
   …/audit/{audit}/facts/{fact}`), in the app under Settings › Audit, blind to the fact's weight and band; the label
-  stays on the fact in its audit, and the CSV carries it. Forgotten facts whose entities were deleted with them can't
-  be drawn.
+  stays on the fact in its audit, and the CSV carries it. From the labels comes each band's precision (`GET
+  …/audit/precision`, "Precision" in the app): correct over correct + wrong, stratum by stratum, each weighing the
+  facts it holds, for the valid facts as a whole and per weight band, and per status. Unsure labels are counted, not
+  scored; strata without a decided label are left out, and `covered` says what share of the facts the number speaks
+  for. The 95 % range is a Wilson interval on the effective number of labels: approximate, and wide while few facts
+  are labeled. Forgotten facts whose entities were deleted with them can't be drawn.
 - **Papers first, and every source weighed by what it is.** The Researcher searches the scholarly literature —
   OpenAlex (every field), arXiv and PubMed, official APIs with abstracts and open-access full text — with
   `paper_search` / `read_paper`, beside `web_search` / `web_fetch`. Every source gets a tier from its URL

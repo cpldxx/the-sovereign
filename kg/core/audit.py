@@ -14,6 +14,12 @@ yet; the exam measures answers, not what the graph holds.
     label    a person marks a drawn fact correct, wrong or unsure, with a note, after reading the pages it rests on
              (GET /domains/{d}/episodes/{uid}); the label goes on the fact in its audit, with who and when, and is
              cleared with null. One audit's labels are written one at a time, so two at once don't lose either
+    score    precision from the labels: correct over correct + wrong (unsure is counted, not scored), stratum by stratum,
+             each stratum weighing as many facts as it holds. Given for the valid facts as a whole and per weight band,
+             and per status. Strata without a decided label (not drawn, not labeled yet, only unsure) are left out,
+             and `covered` says what share of the facts the number speaks for. The range is a 95 % Wilson interval
+             on the effective number of labels (Kish): approximate, wide while few facts are labeled, and on the
+             safe side for a stratum labeled whole (no finite-population correction)
     export   JSON, or CSV for a spreadsheet: one row per fact, its pages' addresses, its label and note (empty when
              not labeled yet)
 
@@ -40,6 +46,8 @@ SOURCES_SHOWN = 5   # pages listed per fact (its first sources); `evidence` says
 AUDIT_JSON = ("bands", "strata", "items")
 LABELS = ("correct", "wrong", "unsure")
 NOTE_MAX = 1000
+STATUSES = ("valid", "superseded", "forgotten")
+Z = 1.96            # 95 %
 CSV_COLUMNS = ("uid", "relation", "status", "band", "weight", "evidence", "represents", "source_name", "fact",
                "target_name", "invalid_reason", "pages", "label", "note")
 
@@ -170,6 +178,52 @@ async def label(db: ArcadeDB, domain: str, audit_uid: str, fact_uid: str, value:
         if not await kgdb.update_doc(db, domain, "FactAudit", audit_uid, {"items": found["items"]}, AUDIT_JSON):
             raise LookupError("No such fact audit")
     return item
+
+
+def _wilson(p: float, n: float) -> tuple[float, float]:
+    """The 95 % Wilson score interval of a share p seen in n trials."""
+    z2 = Z * Z
+    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
+    half = Z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def _estimate(strata: list[dict]) -> dict:
+    """Precision over these strata ({facts, sampled, correct, wrong, unsure} each): every stratum with a decided label
+    weighs its facts; the others are left out and lower `covered`."""
+    decided = [(s["facts"], s["correct"], s["correct"] + s["wrong"]) for s in strata if s["correct"] + s["wrong"]]
+    facts = sum(s["facts"] for s in strata)
+    covered = sum(n for n, _, _ in decided)
+    out = {"facts": facts, "sampled": sum(s["sampled"] for s in strata),
+           **{k: sum(s[k] for s in strata) for k in LABELS},
+           # Never 1.0 while a stratum is left out, however small its share.
+           "covered": (1.0 if covered == facts else min(round(covered / facts, 4), 0.9999)) if facts else 0.0,
+           "precision": None, "low": None, "high": None}
+    if covered:
+        p = sum(n * correct / d for n, correct, d in decided) / covered
+        # Each decided label stands for n / d facts: the effective number of labels is (sum w)^2 / sum w^2.
+        low, high = _wilson(p, covered ** 2 / sum(n * n / d for n, _, d in decided))
+        out.update(precision=round(p, 4), low=round(low, 4), high=round(high, 4))
+    return out
+
+
+def precision(audit: dict) -> dict:
+    """What the labels so far say: the precision of the valid facts, as a whole and per weight band, and per status."""
+    counts: dict[tuple, Counter] = {}
+    for item in audit.get("items") or []:
+        if item.get("label") in LABELS:
+            counts.setdefault(_key(item), Counter())[item["label"]] += 1
+    strata = [{**row, **{k: counts.get(_key(row), Counter())[k] for k in LABELS}} for row in audit.get("strata") or []]
+    valid = [s for s in strata if s["status"] == "valid"]
+    return {
+        "audit": audit.get("uid"), "sampled": len(audit.get("items") or []),
+        "labeled": sum(sum(c.values()) for c in counts.values()),
+        "overall": _estimate(valid),
+        "bands": [{"band": b, **_estimate([s for s in valid if s["band"] == b])}
+                  for b in sorted({s["band"] for s in valid})],
+        "statuses": [{"status": st, **_estimate([s for s in strata if s["status"] == st])}
+                     for st in STATUSES if any(s["status"] == st for s in strata)],
+    }
 
 
 def _cell(value) -> str | float | int:

@@ -39,6 +39,8 @@ Right — three tabs:
   the stored facts and label them one at a time — each fact beside the pages it rests on, read whole, with its two
   entities marked — correct, wrong or unsure, with a note (keys 1 / 2 / 3, arrows to move). The fact's weight, band
   and status stay hidden while you label, so they don't sway it; the CSV export has them, with the labels.
+  "Precision" shows what the labels say so far: the share of correct facts per weight band, with a 95 % range. Its
+  counts move with each label, so it can give away the band of the fact just labeled: open it between sittings.
 - **Status** — KG API / ArcadeDB / Hermes / Research / search + crawler health in the sidebar, plus a link to the LangFuse traces when tracing is on (admins).
 - **Accounts** — sign in; Members (header) shares a domain with other accounts as viewer / editor / owner; Account (sidebar) changes the password, makes API tokens for MCP clients and, for admins, invite links.
 

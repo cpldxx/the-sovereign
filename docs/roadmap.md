@@ -81,7 +81,7 @@ running the lab, labeling, or a decision.
 - [x] A labeling view in the app: correct / wrong / unsure, with the source page beside the fact (2026-12-11)
   - [x] Labels kept on the audit's facts, with a note, who and when; the pages they rest on readable whole (2026-12-10)
   - [x] The view in the app: one fact at a time, its pages beside it, correct / wrong / unsure and a note (2026-12-11)
-- [ ] Precision per band from the labels
+- [x] Precision per band from the labels, with a range, in the API and the app (2026-12-12)
 - [ ] *(owner)* Label about 200 facts
 
 ### I5 · The exam as a measurement

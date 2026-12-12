@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Loader2, Shuffle } from 'lucide-react';
-import { kg, type AuditItem, type AuditLabel, type EpisodePage, type FactAudit } from '../lib/api';
+import { BarChart3, ChevronLeft, ChevronRight, Download, ExternalLink, Loader2, Shuffle } from 'lucide-react';
+import { kg, type AuditItem, type AuditLabel, type AuditPrecision, type AuditScore, type EpisodePage, type FactAudit } from '../lib/api';
 import { TierChip } from '../components/TierChip';
 
 const LABELS: [AuditLabel, string, string, string][] = [
@@ -84,6 +84,51 @@ function PageText({ domain, uid, names, cache }: { domain: string; uid: string; 
   );
 }
 
+/** Whole percents, but never "100%" or "0%" for a share that only rounds to it. */
+const pct = (x: number) => ((x > 0.99 && x < 1) || (x > 0 && x < 0.01) ? `${(Math.floor(x * 1000) / 10).toFixed(1)}%` : `${Math.round(x * 100)}%`);
+
+function ScoreRow({ name, score }: { name: string; score: AuditScore }) {
+  const decided = score.correct + score.wrong;
+  return (
+    <tr className="border-t border-line">
+      <td className="py-1 pr-3 text-dim">{name}</td>
+      <td className="py-1 pr-3 text-right">{score.facts.toLocaleString()}</td>
+      <td className="py-1 pr-3 text-right" title={`${score.correct} correct · ${score.wrong} wrong · ${score.unsure} unsure`}>{decided}</td>
+      <td className="py-1 text-right text-ink">
+        {score.precision === null || score.low === null || score.high === null ? '—' : (
+          <span title={score.covered < 1 ? `Speaks for ${pct(score.covered)} of these facts: the rest sit in strata without a decided label` : undefined}>
+            {pct(score.precision)} <span className="text-faint">({pct(score.low)}–{pct(score.high)})</span>{score.covered < 1 && '*'}
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** What the labels so far say (kg/core/audit.py `precision`): the valid facts' precision per weight band, and per status. */
+function Results({ result }: { result: AuditPrecision }) {
+  return (
+    <div className="space-y-1">
+      <table className="w-full font-mono text-[10.5px]">
+        <thead>
+          <tr className="text-left text-faint">
+            <th className="pr-3 font-normal">weight band</th>
+            <th className="pr-3 text-right font-normal">facts</th>
+            <th className="pr-3 text-right font-normal" title="Labels that decide: correct or wrong">labels</th>
+            <th className="text-right font-normal" title="Correct over correct + wrong, each stratum weighing the facts it holds; 95% range">precision</th>
+          </tr>
+        </thead>
+        <tbody>
+          {result.bands.map(b => <ScoreRow key={b.band} name={b.band.replace('-', '–')} score={b} />)}
+          <ScoreRow name="all valid facts" score={result.overall} />
+          {result.statuses.filter(s => s.status !== 'valid').map(s => <ScoreRow key={s.status} name={s.status} score={s} />)}
+        </tbody>
+      </table>
+      <p className="text-[10px]">Ranges are approximate and wide while few facts are labeled. * some strata have no decided label yet.</p>
+    </div>
+  );
+}
+
 /** The fact audit (kg/core/audit.py): a stratified sample of the stored facts, one at a time beside the pages it rests
  * on, labeled correct, wrong or unsure with a note. The labels give each band's precision. */
 export function AuditPanel({ domain, editable }: { domain: string; editable: boolean }) {
@@ -93,6 +138,8 @@ export function AuditPanel({ domain, editable }: { domain: string; editable: boo
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'draw' | 'label' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<AuditPrecision | null>(null);   // shown on request: it tells how the bands score
+  const asked = useRef(0);   // precision requests; a label or a new sample makes an answer still on its way stale
   const pages = useRef(new Map<string, EpisodePage>()).current;
   const drafts = useRef(new Map<string, string>()).current;   // notes typed but not saved yet, per fact
 
@@ -101,6 +148,8 @@ export function AuditPanel({ domain, editable }: { domain: string; editable: boo
     // Uids are random: ordered by them, the facts come mixed, and in the same order every time.
     const mixed = a && { ...a, items: [...a.items].sort((x, y) => x.uid.localeCompare(y.uid)) };
     drafts.clear();
+    asked.current++;
+    setResult(null);
     setAudit(mixed);
     const first = mixed?.items.findIndex(i => !i.label) ?? -1;
     setIndex(first < 0 ? 0 : first);   // resume where the labeling stopped
@@ -133,6 +182,21 @@ export function AuditPanel({ domain, editable }: { domain: string; editable: boo
     }
   }
 
+  async function results() {
+    if (result) { setResult(null); return; }
+    const mine = ++asked.current;
+    setError(null);
+    try {
+      const found = await kg.auditPrecision(domain);
+      if (mine !== asked.current) return;
+      // The KG scores the latest sample: someone may have drawn a new one since this one was loaded.
+      if (found && found.audit !== audit?.uid) setError('A newer sample has been drawn since. Reload to label and score that one.');
+      else setResult(found);
+    } catch (e) {
+      if (mine === asked.current) setError((e as Error).message);
+    }
+  }
+
   async function label(value: AuditLabel | null) {
     if (!audit || !item || busy) return;
     setBusy('label'); setError(null);
@@ -141,6 +205,8 @@ export function AuditPanel({ domain, editable }: { domain: string; editable: boo
       if (value) drafts.delete(kept.uid);
       const next = items.map(i => (i.uid === kept.uid ? kept : i));
       setAudit({ ...audit, items: next });
+      asked.current++;
+      setResult(null);   // the table is of the labels before this one
       if (value) {   // on to the next fact without a label, if any is left — unless you moved on meanwhile
         const after = [...next.slice(index + 1), ...next.slice(0, index)].findIndex(i => !i.label);
         if (after >= 0) setIndex(now => (now === index ? (index + 1 + after) % next.length : now));
@@ -194,9 +260,16 @@ export function AuditPanel({ domain, editable }: { domain: string; editable: boo
               <Download size={11} /> CSV
             </a>
           )}
+          {audit && done.length > 0 && (
+            <button onClick={() => void results()} aria-expanded={!!result} className="flex items-center gap-1 text-dim hover:text-ink"
+              title="Precision per weight band, from the labels so far">
+              <BarChart3 size={11} /> {result ? 'Hide precision' : 'Precision'}
+            </button>
+          )}
           {audit && <span className="ml-auto font-mono text-[10px]">drawn {when(audit.created_at)} · {audit.population} facts</span>}
         </div>
         {error && <p className="text-bad">{error}</p>}
+        {result && <Results result={result} />}
       </div>
 
       {!audit || !item ? (
