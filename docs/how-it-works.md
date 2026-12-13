@@ -89,7 +89,11 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   being ingested on a guess.
   At each sitting the examiner writes the graph's answer from the facts Graph RAG returns — without seeing the reference,
   so it can't leak in — then grades that answer against the reference apart (2 / 1 / 0) and flags a contradiction. Briefing › Growth shows the score over time, each core question's state and
-  every question with what its source says and what the graph says; the open ones are the next cycle's first research.
+  every question with what its source says and what the graph says.
+  The exam only measures. A second set, the practice set, is written the same way from other sources (held out too)
+  and sat before the exam in every cycle: its open questions are the next cycle's first research, never the exam's.
+  The Head reads the exam's score, counts and each core question's state, but none of its questions and no
+  reference answer: the questions it is shown to research, and those the graph contradicts, are the practice set's.
   Baselines sit the same exam, graded by the same grader, each in a series of its own: the model alone (closed book,
   shown nothing), plain RAG over the same stored pages (cut into passages and embedded when it sits — the pages
   read since, each time — and shown the passages closest to each question, up to as many characters as the graph's

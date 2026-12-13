@@ -1059,11 +1059,39 @@ async def latest(db: ArcadeDB, domain: str, kind: str = "exam", by: str = GRAPH.
 async def open_questions(db: ArcadeDB, domain: str, n: int = 8) -> list[str]:
     """The practice questions the graph could not answer at its latest practice sitting (then the half-answered):
     where research should go first. Never the exam's — research aimed at them would teach to the test."""
+    return _open(await _practised(db, domain), n)
+
+
+async def _practised(db: ArcadeDB, domain: str) -> list[dict]:
+    """The latest practice sitting's items, if it sat the practice set as it stands — else none."""
     run, exam = await latest(db, domain, "practice"), await current(db, domain, "practice")
-    if not run or not exam or run["version"] != exam["version"]:
-        return []
-    ranked = sorted((x for x in run["items"] if x["points"] < 2), key=lambda x: x["points"])
+    return run["items"] if run and exam and run["version"] == exam["version"] else []
+
+
+def _open(items: list[dict], n: int) -> list[str]:
+    ranked = sorted((x for x in items if x["points"] < 2), key=lambda x: x["points"])
     return [x["question"] for x in ranked[:n]]
+
+
+async def results(db: ArcadeDB, domain: str) -> dict | None:
+    """The exam as an agent may read it (the Head's exam_results), None before the first sitting: the score and the
+    one this version began with, the counts, each core question's state — and nothing of the exam's own: none of its
+    questions, no reference answer. The Head assigns research and stores findings: shown the exam's open questions it
+    could research them, and shown what their sources say it could store the answers — the exam would steer what is
+    learned. Where research should go (`open_questions`) and what the graph contradicts (`contradicted`, without what
+    the source says) come from the practice set's latest sitting: none until it is sat as it stands."""
+    run, runs = await latest(db, domain), await history(db, domain, 30)
+    if not run:
+        return None
+    same = [r for r in runs if r["version"] == run["version"]]
+    sat = await _practised(db, domain)
+    return {"score": run["score"], "taken_at": run["created_at"], "first_score": same[0]["score"] if same else None,
+            "sittings": len(same), "answered": run["answered"], "partial": run["partial"], "open": run["open"],
+            "conflicts": run.get("conflicts") or 0,
+            "cores": [{k: c[k] for k in ("question", "score", "status")} for c in run["cores"]],
+            "open_questions": _open(sat, 10),
+            "contradicted": [{"question": x["question"], "graph_says": x["answer"]}
+                             for x in sat if x.get("conflict")][:5]}
 
 
 async def line(db: ArcadeDB, domain: str) -> str:

@@ -321,20 +321,15 @@ async def suggest_charter(domain: str, text: str, kind: Literal["question", "sco
 @tool("readonly")
 async def exam_results(domain: str) -> dict:
     """How much of the research charter the graph can answer: the latest exam score (0-100) and the one before, each
-    core question's state (answered / partial / open), and the exam questions still open — where research should go.
+    core question's state (answered / partial / open) — and, from the practice set, the questions still open (where
+    research should go) and those the graph contradicts: none until the practice set has been sat, though the counts
+    hold. The exam's own questions are never shown: it only measures.
     Use it when asked how much the domain knows, how it has grown, or what it still can't answer."""
     _require(domain)
-    run, runs = await exam.latest(db, domain), await exam.history(db, domain, 30)
-    if not run:
+    found = await exam.results(db, domain)
+    if not found:
         return {"exam": None, "note": "No exam yet — it is taken after each learning cycle once a charter exists."}
-    same = [r for r in runs if r["version"] == run["version"]]
-    return {"score": run["score"], "taken_at": run["created_at"], "first_score": same[0]["score"] if same else None,
-            "sittings": len(same), "answered": run["answered"], "partial": run["partial"], "open": run["open"],
-            "cores": [{k: c[k] for k in ("question", "score", "status")} for c in run["cores"]],
-            "open_questions": [x["question"] for x in run["items"] if x["points"] == 0][:10],
-            "contradicted": [{"question": x["question"], "source_says": x.get("reference"), "graph_says": x["answer"]}
-                             for x in run["items"] if x.get("conflict")][:5],
-            "running": exam.running(domain)}
+    return {**found, "running": exam.running(domain)}
 
 
 @tool("readonly")

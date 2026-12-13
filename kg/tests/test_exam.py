@@ -143,6 +143,47 @@ async def test_an_unknown_answerer_never_sits():
     assert not exam.running("d")
 
 
+async def test_the_head_reads_the_exams_score_but_never_its_questions_or_their_answers(monkeypatch):
+    """The Head assigns research and stores findings: shown the exam's open questions and what their sources say
+    (as it was until 2026-12-13), it could steer research by the exam. Its questions to research are the practice
+    set's."""
+    def item(question, points, conflict=False):
+        return {"question": question, "reference": "27% over 18 months", "answer": "No benefit.", "points": points,
+                "conflict": conflict}
+    runs = {"exam": {"version": 2, "score": 25, "created_at": "2026-12-01T00:00:00Z", "answered": 0, "partial": 1,
+                     "open": 1, "conflicts": 1, "cores": [{"core": 1, "question": "Which drugs?", "score": 25,
+                                                           "status": "partial"}],
+                     "items": [item("How much did Leqembi slow decline?", 0, True), item("What is Leqembi?", 1)]},
+            "practice": {"version": 4, "items": [item("Who can take Leqembi?", 1), item("How is Leqembi given?", 0, True),
+                                                 item("Which trial tested Leqembi?", 2)]}}
+
+    async def latest(db, d, kind="exam", by="graph"):
+        return runs.get(kind)
+
+    async def history(db, d, limit=60, kind="exam", by="graph"):
+        return [{"version": 1, "score": 60}, {"version": 2, "score": 10}, {"version": 2, "score": 25}]
+
+    async def current(db, d, kind="exam"):
+        return {"version": 4}
+    monkeypatch.setattr(exam, "latest", latest)
+    monkeypatch.setattr(exam, "history", history)
+    monkeypatch.setattr(exam, "current", current)
+    seen = await exam.results(None, "d")
+    assert (seen["score"], seen["first_score"], seen["sittings"], seen["conflicts"]) == (25, 10, 2, 1)
+    assert seen["cores"] == [{"question": "Which drugs?", "score": 25, "status": "partial"}]   # the charter's own
+    assert seen["open_questions"] == ["How is Leqembi given?", "Who can take Leqembi?"]         # practice, open first
+    assert seen["contradicted"] == [{"question": "How is Leqembi given?", "graph_says": "No benefit."}]
+    shown = json.dumps(seen)
+    assert "slow decline" not in shown and "What is Leqembi?" not in shown and "27%" not in shown
+    runs["practice"]["version"] = 3          # a practice sitting of an older set: its questions no longer count
+    seen = await exam.results(None, "d")
+    assert seen["open_questions"] == [] and seen["contradicted"] == []
+    del runs["exam"]["conflicts"]            # a sitting stored without the count still reads
+    assert (await exam.results(None, "d"))["conflicts"] == 0
+    del runs["exam"]
+    assert await exam.results(None, "d") is None
+
+
 class _Pages(exam.Answerer):
     """Stands in for a baseline: stored pages, one of which holds the first question's answer."""
     name = "pages"
@@ -750,6 +791,9 @@ async def test_a_sitting_grades_the_graph_against_the_reference(domain):
     grading = [p for system, p in _Agent.prompts if system == exam.COMPARE and p.startswith("QUESTION: How much")]
     assert grading and "REFERENCE: 27% over 18 months" in grading[0] and "ANSWER: The graph says no benefit." in grading[0]
     assert await exam.open_questions(db, d) == []         # the exam's open questions never steer research
+    # Nor does the Head read them: with no practice sitting, it is shown no question at all.
+    seen = await exam.results(db, d)
+    assert seen["open_questions"] == [] and seen["contradicted"] == [] and seen["conflicts"] == 1
     assert "50/100" in await exam.line(db, d)
 
 
@@ -915,6 +959,12 @@ async def test_practice_comes_from_other_sources_and_only_its_open_questions_ste
     assert learning.gap_text(g).startswith("Practice questions")
     assert (await exam.latest(db, d))["items"][1]["question"].startswith("How much")    # each set its own sittings
     assert [len(await exam.history(db, d)), len(await exam.history(db, d, kind="practice"))] == [1, 1]
+    # What the Head reads of it: the exam's score and counts, never its questions nor what their sources say.
+    seen = await exam.results(db, d)
+    assert (seen["score"], seen["answered"], seen["open"], seen["conflicts"], seen["sittings"]) == (50, 1, 1, 1, 1)
+    assert seen["open_questions"] == g["practice"] and seen["contradicted"] == []
+    shown = json.dumps(seen)
+    assert "How much did Leqembi slow" not in shown and "27%" not in shown
 
 
 @pytest.mark.db
