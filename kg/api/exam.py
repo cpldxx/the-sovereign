@@ -92,6 +92,24 @@ async def api_comparison(domain_name: str, req: Request, format: Literal["json",
     return {"running": exam.comparing(domain_name), "comparison": found}
 
 
+@router.get("/domains/{domain_name}/exam/versions")
+async def api_versions(domain_name: str, req: Request, kind: Literal["exam", "practice"] = "exam"):
+    """Every version of the exam (or the practice set: `kind`), oldest first, the current one last: when each was set
+    and replaced, how many questions and sources it has."""
+    auth.require(domain_name)
+    return {"versions": await exam.versions(req.app.state.db, domain_name, kind)}
+
+
+@router.get("/domains/{domain_name}/exam/versions/{number}")
+async def api_version(domain_name: str, number: int, req: Request, kind: Literal["exam", "practice"] = "exam"):
+    """One version as it was set: its questions, reference answers and sources, with `replaced_at`."""
+    auth.require(domain_name)
+    found = await exam.version(req.app.state.db, domain_name, number, kind)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"No version {number} of the {kind} was kept")
+    return found
+
+
 @router.delete("/domains/{domain_name}/exam/questions/{qid}")
 async def api_remove(domain_name: str, qid: str, req: Request, kind: Literal["exam", "practice"] = "exam"):
     """Drop a question that is off the mark: a new version of the exam without it (the score starts a new series)."""

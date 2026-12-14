@@ -41,7 +41,8 @@
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches",
 the latest comparison "exam_compare"; each sitting an ExamRun document (its `kind`: "practice", or none for the exam;
-its `answerer`, or none for the graph; its `batch` when part of a comparison).
+its `answerer`, or none for the graph; its `batch` when part of a comparison). A version a new one replaced is an
+ExamVersion document: the set as it was (`value`), when it was set and replaced, its sources' sketches as they were.
 """
 
 import asyncio
@@ -88,6 +89,7 @@ KINDS = {"exam": "exam", "practice": "exam_practice"}   # set → its Setting ke
 SKETCHES = "exam_sketches"   # Setting key: {source url: its near-duplicate sketch} for both sets (held_sketches)
 COMPARED = "exam_compare"    # Setting key: the latest sitting of every answerer (sit_all) — its batch, who failed
 RUN_JSON = ("items", "cores", "graph")
+VERSION_JSON = ("value", "sketches")   # of an ExamVersion document
 MODEL = model_for("examiner")
 
 _running: set[str] = set()
@@ -690,7 +692,62 @@ async def _store(db: ArcadeDB, domain: str, key: str, value: dict, doc: dict | N
 
 
 async def _save(db: ArcadeDB, domain: str, value: dict, kind: str = "exam") -> dict:
-    return await _store(db, domain, KINDS[kind], value)
+    """A set becomes the current one. The one it replaces is kept first, as it was set (_keep): a crash in between
+    leaves the old set current and kept — never replaced and lost."""
+    doc = await _setting(db, domain, KINDS[kind])
+    if doc and doc.get("value") and doc["value"].get("version") != value.get("version"):
+        await _keep(db, domain, kind, doc["value"])
+    return await _store(db, domain, KINDS[kind], value, doc)
+
+
+# Parameters prefixed, as in kgdb.insert_doc: a name that is an SQL keyword fails as a parameter too.
+_VERSION = "kind = :p_kind AND `version` = :p_version"
+
+
+async def _keep(db: ArcadeDB, domain: str, kind: str, old: dict) -> None:
+    """Keep a version that is being replaced (ExamVersion): its questions, reference answers and sources untouched,
+    the date it was set, the date it was replaced, and its sources' sketches as they are now — the pages themselves
+    may change or go. Once per version: kept already (a save that failed after it), only the date it was replaced
+    moves."""
+    version = old.get("version") or 0   # a set from before versions had none
+    if kept := await kgdb.find_docs(db, domain, "ExamVersion", (), _VERSION, limit=1, p_kind=kind, p_version=version):
+        await kgdb.update_doc(db, domain, "ExamVersion", kept[0]["uid"], {"replaced_at": now()})
+        return
+    urls = {q["source"]["url"] for q in old.get("questions", []) if q.get("source")}
+    sketches = ((await _setting(db, domain, SKETCHES)) or {}).get("value") or {}
+    await kgdb.insert_doc(db, domain, "ExamVersion",
+                          {"kind": kind, "version": version, "set_at": old.get("created_at") or "",
+                           "replaced_at": now(), "value": {**old, "version": version},
+                           "sketches": {u: sketches[u] for u in sorted(urls) if sketches.get(u)}}, VERSION_JSON)
+
+
+def _summary(value: dict, replaced_at: str | None) -> dict:
+    questions = value.get("questions", [])
+    return {"version": value.get("version"), "set_at": value.get("created_at") or None, "replaced_at": replaced_at,
+            "questions": len(questions), "sources": len({q["source"]["url"] for q in questions if q.get("source")})}
+
+
+async def versions(db: ArcadeDB, domain: str, kind: str = "exam") -> list[dict]:
+    """Every version of the exam (or of the practice set), oldest first, the current one last: {version, set_at,
+    replaced_at (None: current), questions, sources} — versions replaced before they were kept (2026-12-14) are not
+    there."""
+    kept = await kgdb.find_docs(db, domain, "ExamVersion", VERSION_JSON, "kind = :p_kind", order="`version` ASC",
+                                limit=500, p_kind=kind)
+    now_ = await current(db, domain, kind)
+    # A version kept by a save that then failed is still the current one: listed once, as current.
+    return [_summary(v["value"], v["replaced_at"]) for v in kept if not now_ or v["version"] != now_.get("version")] \
+        + ([_summary(now_, None)] if now_ else [])
+
+
+async def version(db: ArcadeDB, domain: str, number: int, kind: str = "exam") -> dict | None:
+    """One version as it was set — the set itself ({version, created_at, cores, questions, …}) with `replaced_at`
+    (None for the current one) — or None if there was none, or it was not kept."""
+    now_ = await current(db, domain, kind)
+    if now_ and now_.get("version") == number:
+        return {**now_, "replaced_at": None}
+    kept = await kgdb.find_docs(db, domain, "ExamVersion", VERSION_JSON, _VERSION, limit=1, p_kind=kind,
+                                p_version=number)
+    return {**kept[0]["value"], "replaced_at": kept[0]["replaced_at"]} if kept else None
 
 
 async def ensure(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam") -> dict:

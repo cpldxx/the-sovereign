@@ -87,7 +87,7 @@ running the lab, labeling, or a decision.
 ### I5 · The exam as a measurement
 - [ ] A frozen, dated test pool that never steers research, kept apart from the questions that do
   - [x] The Head reads the exam's score, never its questions or reference answers; its questions to research are the practice set's (2026-12-13)
-  - [ ] Every version of the exam is kept as it was set, with its date, when a new one replaces it
+  - [x] Every version of the exam is kept as it was set, with its date, when a new one replaces it (2026-12-14)
   - [ ] A replaced version's sources stay held out, so it can be sat again later
 - [ ] The grader can be another model family (env), recorded with each sitting
 - [ ] More questions, repeated sittings, scores with confidence intervals

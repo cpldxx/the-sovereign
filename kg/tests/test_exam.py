@@ -184,6 +184,80 @@ async def test_the_head_reads_the_exams_score_but_never_its_questions_or_their_a
     assert await exam.results(None, "d") is None
 
 
+@pytest.fixture
+def stored(monkeypatch):
+    """The domain's Setting and ExamVersion documents, with the database stood in."""
+    docs: dict[str, list[dict]] = {"Setting": [], "ExamVersion": []}
+
+    async def find_docs(db, d, type_, fields=(), where="", order="", limit=100, **params):
+        rows = [r for r in docs[type_] if all(r[k.removeprefix("p_")] == v for k, v in params.items())]
+        return sorted(rows, key=lambda r: r.get("version") or 0)[:limit]
+
+    async def insert_doc(db, d, type_, doc, fields=()):
+        docs[type_].append(json.loads(json.dumps({"uid": f"{type_}{len(docs[type_])}", **doc})))
+        return docs[type_][-1]
+
+    async def update_doc(db, d, type_, uid, changes, fields=()):
+        next(r for r in docs[type_] if r["uid"] == uid).update(json.loads(json.dumps(changes)))
+        return True
+
+    async def exists(d):
+        return True
+    monkeypatch.setattr(exam.kgdb, "find_docs", find_docs)
+    monkeypatch.setattr(exam.kgdb, "insert_doc", insert_doc)
+    monkeypatch.setattr(exam.kgdb, "update_doc", update_doc)
+    return SimpleNamespace(exists=exists), docs
+
+
+def _a_set(version, created_at, questions):
+    return {"version": version, "basis": "b", "grounded": exam.GROUNDED, "created_at": created_at,
+            "cores": CHARTER["questions"], "unsourced": [],
+            "questions": [{**q, "source": {"url": f"https://a.example/{q['id']}", "title": ""}} for q in questions]}
+
+
+async def test_a_replaced_version_is_kept_as_it_was_set_with_its_date_and_its_sources_sketches(stored):
+    db, docs = stored
+    first = _a_set(1, "2026-01-01T00:00:00+00:00", QUESTIONS)
+    await exam._save(db, "d", first)
+    assert docs["ExamVersion"] == [] and await exam.versions(db, "d") == [
+        {"version": 1, "set_at": first["created_at"], "replaced_at": None, "questions": 2, "sources": 2}]
+    await exam._store(db, "d", exam.SKETCHES, {"https://a.example/q1": {"n": 1}, "https://other.example/": {"n": 2}})
+
+    dropped = await exam.remove(db, "d", "q1")            # the user drops a question: version 2
+    assert dropped["version"] == 2
+    third = _a_set(3, "2026-03-01T00:00:00+00:00", QUESTIONS[:1])
+    await exam._save(db, "d", third)                      # a new set: version 3
+    await exam._save(db, "d", {**third, "unsourced": [2]})   # the same version saved again replaces nothing
+
+    assert [(v["version"], v["questions"], v["replaced_at"] is None) for v in await exam.versions(db, "d")] == [
+        (1, 2, False), (2, 1, False), (3, 1, True)]
+    was = await exam.version(db, "d", 1)
+    assert {k: was[k] for k in first} == first and was["replaced_at"]      # untouched: questions, answers, sources
+    kept = docs["ExamVersion"][0]
+    assert kept["set_at"] == first["created_at"] and kept["sketches"] == {"https://a.example/q1": {"n": 1}}
+    assert (await exam.version(db, "d", 3))["replaced_at"] is None and await exam.version(db, "d", 9) is None
+    assert await exam.versions(db, "d", "practice") == []                  # each set keeps its own versions
+
+
+async def test_a_version_kept_before_a_save_that_failed_is_not_kept_twice(stored, monkeypatch):
+    db, docs = stored
+    await exam._save(db, "d", _a_set(1, "2026-01-01T00:00:00+00:00", QUESTIONS))
+    store = exam._store
+
+    async def fails(db, d, key, value, doc=None):
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(exam, "_store", fails)
+    with pytest.raises(RuntimeError):
+        await exam._save(db, "d", _a_set(2, "2026-02-01T00:00:00+00:00", QUESTIONS[:1]))
+    assert (await exam.current(db, "d"))["version"] == 1 and len(docs["ExamVersion"]) == 1
+    assert [(v["version"], v["replaced_at"]) for v in await exam.versions(db, "d")] == [(1, None)]   # still current
+    docs["ExamVersion"][0]["replaced_at"] = "then"
+    monkeypatch.setattr(exam, "_store", store)
+    await exam._save(db, "d", _a_set(2, "2026-02-01T00:00:00+00:00", QUESTIONS[:1]))
+    assert [v["version"] for v in await exam.versions(db, "d")] == [1, 2] and len(docs["ExamVersion"]) == 1
+    assert docs["ExamVersion"][0]["replaced_at"] != "then"                 # replaced when it really was
+
+
 class _Pages(exam.Answerer):
     """Stands in for a baseline: stored pages, one of which holds the first question's answer."""
     name = "pages"

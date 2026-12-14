@@ -92,6 +92,9 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   every question with what its source says and what the graph says.
   The exam only measures. A second set, the practice set, is written the same way from other sources (held out too)
   and sat before the exam in every cycle: its open questions are the next cycle's first research, never the exam's.
+  When a new version replaces the exam (the charter's questions changed, new questions were asked for, one was
+  dropped), the old one is kept as it was set: its questions, reference answers and sources, the date it was set and
+  the date it was replaced.
   The Head reads the exam's score, counts and each core question's state, but none of its questions and no
   reference answer: the questions it is shown to research, and those the graph contradicts, are the practice set's.
   Baselines sit the same exam, graded by the same grader, each in a series of its own: the model alone (closed book,
