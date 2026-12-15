@@ -43,6 +43,7 @@ The exam is the Setting document "exam", the practice set "exam_practice", their
 the latest comparison "exam_compare"; each sitting an ExamRun document (its `kind`: "practice", or none for the exam;
 its `answerer`, or none for the graph; its `batch` when part of a comparison). A version a new one replaced is an
 ExamVersion document: the set as it was (`value`), when it was set and replaced, its sources' sketches as they were.
+Its sources stay held out (held_out), so it can be sat again later.
 """
 
 import asyncio
@@ -514,20 +515,43 @@ def _other(kind: str) -> str:
     return "practice" if kind == "exam" else "exam"
 
 
-async def held_out(db: ArcadeDB, domain: str) -> set[str]:
-    """The source pages of the exam and of the practice set: research doesn't learn from them."""
+async def _replaced(db: ArcadeDB, domain: str, kind: str | None = None) -> dict[str, dict]:
+    """The sources of the versions a new one replaced — of one set, or of both: {url: its sketch as kept with the
+    version, {} if it had none}. Of the 500 oldest versions: a set is replaced when the charter changes, new questions
+    are asked for or one is dropped."""
+    kept = await kgdb.find_docs(db, domain, "ExamVersion", VERSION_JSON, "kind = :p_kind" if kind else "",
+                                order="`version` ASC", limit=500, **({"p_kind": kind} if kind else {}))
+    found: dict[str, dict] = {}
+    for v in kept:
+        for q in (v.get("value") or {}).get("questions", []):
+            if q.get("source"):
+                url = q["source"]["url"]
+                found[url] = (v.get("sketches") or {}).get(url) or found.get(url) or {}
+    return found
+
+
+async def _sources(db: ArcadeDB, domain: str) -> set[str]:
+    """The source pages of the exam and of the practice set as they stand."""
     return {q["source"]["url"] for kind in KINDS for q in ((await current(db, domain, kind)) or {}).get("questions", [])
             if q.get("source")}
+
+
+async def held_out(db: ArcadeDB, domain: str) -> set[str]:
+    """The source pages of the exam and of the practice set: research doesn't learn from them. Those of the versions
+    a new one replaced stay held out too, so a kept version can be sat again later as a test the graph never read —
+    also a dropped question's source."""
+    return await _sources(db, domain) | set(await _replaced(db, domain))
 
 
 async def held_sketches(db: ArcadeDB, domain: str) -> dict[str, dict]:
     """The held-out sources with their near-duplicate sketches ({url: sketch}): research must not read a copy of one
     under another address either — a reprint found after the exam was set would teach the graph its answers. A source
     not sketched yet is there with {}: it is still refused under its own address."""
-    held = await held_out(db, domain)
+    replaced = await _replaced(db, domain)
+    held = await _sources(db, domain) | set(replaced)
     doc = await _setting(db, domain, SKETCHES) if held else None
     sketches = (doc or {}).get("value") or {}
-    return {u: sketches.get(u) or {} for u in sorted(held)}
+    return {u: sketches.get(u) or replaced.get(u) or {} for u in sorted(held)}
 
 
 async def held_copy(db: ArcadeDB, domain: str, url: str, text: str) -> str | None:
@@ -547,12 +571,17 @@ def _sketch(page: dict) -> dict:
 async def _sketch_sources(db: ArcadeDB, domain: str, new: dict[str, dict] | None = None) -> None:
     """Keep a sketch of every held-out source: `new` from the pages a set was just written from; a set from before
     sketches (2026-11-26) has its sources read again — as they are now, close enough to know a copy by. A page that
-    can't be read now is tried at the next sitting; pages no longer held out are dropped."""
-    held = await held_out(db, domain)
+    can't be read now is tried at the next sitting; pages no longer held out are dropped. A replaced version's
+    source without one here gets the sketch kept with the version; with none there either it is not read again (a
+    page that is gone would be tried at every sitting for good) and stays held by its address."""
+    replaced = await _replaced(db, domain)
+    mine = await _sources(db, domain)
+    held = mine | set(replaced)
     doc = await _setting(db, domain, SKETCHES)
     old = (doc or {}).get("value") or {}
-    have = {u: s for u, s in {**old, **(new or {})}.items() if u in held}
-    for url in sorted(held - set(have)):
+    kept = {u: s for u, s in replaced.items() if s}
+    have = {u: s for u, s in {**kept, **old, **(new or {})}.items() if u in held}
+    for url in sorted(mine - set(have)):
         try:
             page = await _fetch(url)
         except (httpx.HTTPError, ValueError) as e:
@@ -607,11 +636,13 @@ async def _from_page(domain: str, core: str, goal: str, page: dict) -> list[dict
             for (t, w), v in zip(tiers, verdicts) if v.supported and v.reliability >= TRUSTED]
 
 
-async def _set(db: ArcadeDB, domain: str, c: dict, other: dict | None = None,
-               pages: int = 1) -> tuple[list[dict], list[int], dict[str, dict]]:
+async def _set(db: ArcadeDB, domain: str, c: dict, other: dict | None = None, pages: int = 1,
+               other_kind: str | None = None) -> tuple[list[dict], list[int], dict[str, dict]]:
     """(questions, the core questions no source was found for, the sketches of the pages they were written from) —
-    none from the sources of the `other` set, or like its questions."""
+    none from the sources of the `other` set (`other_kind`: nor of its replaced versions, which may be sat again), or
+    like its questions."""
     taken = {q["source"]["url"] for q in (other or {}).get("questions", []) if q.get("source")}
+    taken |= set(await _replaced(db, domain, other_kind)) if other_kind else set()
     read = await kg.read_pages(db, domain)
     sketches: dict[str, dict] = {}
     n = len(c["questions"])
@@ -762,7 +793,8 @@ async def ensure(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "ex
     if exam and exam.get("basis") == _basis(c) and exam.get("grounded") == GROUNDED and not fresh:
         await _sketch_sources(db, domain)
         return exam
-    questions, unsourced, sketches = await _set(db, domain, c, await current(db, domain, _other(kind)), PAGES[kind])
+    questions, unsourced, sketches = await _set(db, domain, c, await current(db, domain, _other(kind)), PAGES[kind],
+                                              _other(kind))
     if not questions:
         raise ExamError("No authoritative source could be read for any core question — is the research service up?")
     exam = await _save(db, domain, {"version": (exam or {}).get("version", 0) + 1, "basis": _basis(c),

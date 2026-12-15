@@ -95,6 +95,8 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   When a new version replaces the exam (the charter's questions changed, new questions were asked for, one was
   dropped), the old one is kept as it was set: its questions, reference answers and sources, the date it was set and
   the date it was replaced.
+  Its sources stay held out, a dropped question's too, so a kept version can be sat again later as a test the
+  graph never read; the practice set is never written from them.
   The Head reads the exam's score, counts and each core question's state, but none of its questions and no
   reference answer: the questions it is shown to research, and those the graph contradicts, are the practice set's.
   Baselines sit the same exam, graded by the same grader, each in a series of its own: the model alone (closed book,

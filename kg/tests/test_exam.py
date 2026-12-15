@@ -258,6 +258,58 @@ async def test_a_version_kept_before_a_save_that_failed_is_not_kept_twice(stored
     assert docs["ExamVersion"][0]["replaced_at"] != "then"                 # replaced when it really was
 
 
+async def test_a_replaced_versions_sources_stay_held_out_with_the_sketches_kept_with_it(stored, monkeypatch):
+    db, docs = stored
+    Q1, Q2, NEW = "https://a.example/q1", "https://a.example/q2", "https://b.example/new"
+    await exam._save(db, "d", _a_set(1, "2026-01-01T00:00:00+00:00", QUESTIONS))
+    await exam._store(db, "d", exam.SKETCHES, {Q1: {"n": 1}})
+    await exam.remove(db, "d", "q1")                      # version 2: without q1 and its source
+    second = _a_set(3, "2026-03-01T00:00:00+00:00", QUESTIONS[:1])
+    second["questions"][0]["source"]["url"] = NEW
+    await exam._save(db, "d", second)                     # version 3: from another page
+
+    assert await exam.held_out(db, "d") == {Q1, Q2, NEW}  # research still skips what versions 1 and 2 were set from
+    assert await exam._replaced(db, "d", "practice") == {}
+
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        return {"status": "full", "markdown": "A page. " * 200}
+    monkeypatch.setattr(exam, "_fetch", fetch)
+    next(r for r in docs["Setting"] if r["key"] == exam.SKETCHES)["value"] = {}   # the live sketches lost
+    held = await exam.held_sketches(db, "d")
+    assert held[Q1] == {"n": 1} and held[Q2] == {} and list(held) == sorted([Q1, Q2, NEW])
+    await exam._sketch_sources(db, "d")
+    # q1's page is not read again (its sketch was kept), nor q2's: a replaced version's page that has no sketch
+    # stays held by its address — only the current set's sources are read to sketch them.
+    assert fetched == [NEW]
+    held = await exam.held_sketches(db, "d")
+    assert held[Q1] == {"n": 1} and held[NEW].get("sketch") and held[Q2] == {}
+
+
+async def test_practice_is_not_set_from_a_replaced_exams_sources(stored, monkeypatch):
+    db, docs = stored
+    await exam._save(db, "d", _a_set(1, "2026-01-01T00:00:00+00:00", QUESTIONS))
+    await exam.remove(db, "d", "q1")
+    seen = {}
+
+    async def read_pages(db, d):
+        return {}
+
+    async def ask(*a, **k):
+        return exam.Plan(cores=[])
+
+    async def candidates(db, d, queries, taken=frozenset()):
+        seen["taken"] = set(taken)
+        return []
+    monkeypatch.setattr(exam.kg, "read_pages", read_pages)
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "_candidates", candidates)
+    await exam._set(db, "d", CHARTER, await exam.current(db, "d"), 2, "exam")
+    assert seen["taken"] == {"https://a.example/q1", "https://a.example/q2"}   # the dropped question's page too
+
+
 class _Pages(exam.Answerer):
     """Stands in for a baseline: stored pages, one of which holds the first question's answer."""
     name = "pages"
