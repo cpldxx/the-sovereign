@@ -122,6 +122,38 @@ async def test_the_graph_is_answered_and_graded_at_temperature_zero(monkeypatch)
     assert v.points == 2 and temperatures == [0.0, 0.0]          # the answer, then its grade
 
 
+async def test_the_grade_is_asked_of_the_graders_model_and_the_answer_of_the_examiners(monkeypatch):
+    """A judge prefers answers it wrote itself: LLM_MODEL_GRADER lets a model of another family grade them."""
+    asked = []
+
+    class Agent(_Agent):
+        def __init__(self, model, *a, name, **kw):
+            super().__init__(*a, **kw)
+            asked.append((model, name))
+
+        async def run(self, prompt):
+            if "REFERENCE" not in prompt:
+                return type("Run", (), {"output": "Leqembi is an antibody [1]."})
+            return type("Run", (), {"output": Grade(points=2)})
+    monkeypatch.setattr(exam, "Agent", Agent)
+    monkeypatch.setattr(exam, "MODEL", "the examiner's model")
+    monkeypatch.setattr(exam, "GRADE_MODEL", "the grader's model")
+    await exam._grade("d", {"question": "What is Leqembi?", "answer": "An antibody"},
+                      [{"fact": "Leqembi is an antibody."}])
+    assert asked ==[("the examiner's model", "examiner"), ("the grader's model", "grader")]
+
+
+def test_a_grader_set_apart_is_another_grader_and_unset_the_grades_already_given_stand():
+    assert exam._graded_by("ollama:local-model") != exam._graded_by("anthropic:claude-opus-5-5")
+    if exam.MODELS["grader_model"] == exam.MODELS["answer_model"]:   # no LLM_MODEL_GRADER of its own
+        assert exam.GRADER == exam._graded_by(exam.MODEL)
+    examiner = exam._graded_by(exam.MODEL)
+    # A sitting from before graders were recorded was graded by the examiner's model.
+    assert exam._comparable({"version": 2}, {"version": 2, "grader": examiner})
+    assert not exam._comparable({"version": 2}, {"version": 2, "grader": "another"})
+    assert not exam._comparable({"version": 1, "grader": examiner}, {"version": 2, "grader": examiner})
+
+
 def test_the_graphs_answer_is_read_with_the_facts_it_cites():
     """The model answers in a sentence citing [n] — or with a "facts: [1, 8]" line (measured 2026-10-28)."""
     text = "HBM4 moves over 2 TB/s per stack through an interface twice as wide, 2,048 bits [1][8].\n\nfacts: [1, 8]"
@@ -386,6 +418,30 @@ async def test_each_answerer_sits_the_same_exam_and_keeps_its_own_series(monkeyp
     assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]
     assert (await exam.latest(None, "d", by="pages"))["uid"] == pages["uid"]
     assert "100/100 (was 100)" in await exam.line(None, "d")
+
+
+async def test_a_sitting_records_who_graded_it_and_another_grader_starts_the_score_anew(monkeypatch, sittings):
+    """Each sitting records the model that wrote its answers and the one that graded them. A new grader grades every
+    answer anew, and the briefing never reads the score it moves as something the graph learned."""
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in QUESTIONS}
+    monkeypatch.setattr(exam, "MODELS", {"answer_model": "ollama:local-model", "grader_model": "ollama:local-model"})
+    first = await exam.take(None, "d")
+    assert (first["grader"], first["answer_model"], first["grader_model"]) == (
+        exam.GRADER, "ollama:local-model", "ollama:local-model")
+
+    monkeypatch.setattr(exam, "GRADER", exam._graded_by("anthropic:claude-opus-5-5"))
+    monkeypatch.setattr(exam, "MODELS", {"answer_model": "ollama:local-model",
+                                         "grader_model": "anthropic:claude-opus-5-5"})
+    _Agent.verdicts = {q["question"]: Verdict(points=1, answer="As the source says.", facts=[1]) for q in QUESTIONS}
+    _Agent.prompts = []
+    second = await exam.take(None, "d")
+    assert sum("REFERENCE" in p for _, p in _Agent.prompts) == 2      # the same answers, graded anew
+    assert second["score"] == 50 and second["grader_model"] == "anthropic:claude-opus-5-5"
+    assert [(h["score"], h["grader_model"]) for h in await exam.history(None, "d")] == [
+        (100, "ollama:local-model"), (50, "anthropic:claude-opus-5-5")]
+    assert "50/100 —" in await exam.line(None, "d")                    # no "(was 100)": another grader
+    await exam.take(None, "d")
+    assert "50/100 (was 50)" in await exam.line(None, "d")
 
 
 async def test_the_model_alone_sits_the_exam_shown_nothing_and_is_graded_as_it_answers(monkeypatch, sittings):
@@ -664,6 +720,12 @@ async def test_every_answerer_sits_at_one_sitting_and_the_graph_is_compared_with
     assert f"| graph | 100 | 2 | 0 | 0 | 0 | 0 | {len(fact)} |" in md and "| pages | 50 | 1 | 0 | 1 | 0 | 0 | 12 |" in md
     assert "- down: ExamError: No report on this domain yet" in md and "| pages | 1 | 1 | 0 |" in md
     assert "| 1. Which drugs slow Alzheimer's decline? | 100 | 50 |" in md
+    # Who wrote the answers and who graded them, said plainly when they are the same model.
+    assert (c["answer_model"], c["grader_model"]) == (exam.MODELS["answer_model"], exam.MODELS["grader_model"])
+    same = {**c, "answer_model": "ollama:local-model", "grader_model": "ollama:local-model"}
+    assert "Answers written and graded by `ollama:local-model`, the same model" in exam.markdown(same)
+    apart = {**same, "grader_model": "anthropic:claude-opus-5-5"}
+    assert "Answers written by `ollama:local-model`, graded by `anthropic:claude-opus-5-5`." in exam.markdown(apart)
     # The graph's sitting is one of its series like any other; the baseline's stays in its own.
     assert [h["score"] for h in await exam.history(None, "d")] == [100]
     assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]

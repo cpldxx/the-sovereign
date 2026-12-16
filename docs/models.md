@@ -63,5 +63,12 @@ the old one rejects new vectors until it is re-embedded, so pick it before you b
 ## Per-agent overrides
 
 `LLM_MODEL_<AGENT>` overrides `LLM_MODEL` for one agent: `EXTRACTOR`, `VALIDATOR`, `RESOLVER`, `LINKER`,
-`ONTOLOGIST`, `SUMMARIZER`, `REPORTER`, `STRATEGIST`, `EXAMINER`, `CREW`, `SEARCHER`. For example
-`LLM_MODEL_EXAMINER=anthropic:claude-opus-5-5` grades the exam on Claude while everything else runs locally.
+`ONTOLOGIST`, `SUMMARIZER`, `REPORTER`, `STRATEGIST`, `EXAMINER`, `GRADER`, `CREW`, `SEARCHER`. For example
+`LLM_MODEL_EXAMINER=anthropic:claude-opus-5-5` writes and grades the exam on Claude while everything else runs
+locally.
+
+`GRADER` grades the exam's answers; without its own override it uses the `EXAMINER`'s model. A judge tends to
+prefer answers it wrote itself, so a model of another family is the fairer grader: `LLM_MODEL_GRADER` sets one
+while the examiner, and every baseline, keeps writing the answers. Each sitting records both models
+(`answer_model`, `grader_model`). A new grader grades every answer anew, and a score is compared only with
+sittings by the same grader.

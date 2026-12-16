@@ -201,6 +201,9 @@ export interface ExamSitting {
   open: number;
   total: number;
   graph: { entities: number; facts: number };
+  grader?: string;                 // who graded it: another grader moves the score with nothing learned
+  answer_model?: string | null;    // the model that wrote its answers, and the one that graded them
+  grader_model?: string | null;
 }
 
 export interface ExamRun extends ExamSitting {

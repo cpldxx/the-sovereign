@@ -22,7 +22,10 @@
            1 in part, 0 not, and whether it contradicts it. What the model itself knows earns nothing. At temperature
            0, a question shown the same facts as at the last sitting keeps its verdict, and an answer written as
            before keeps its grade: the score moves only when the graph's answers do (2026-10-28: one graph scored 41,
-           23 and 36 — and an answer the same to the byte, graded 1 three times, got 0 while the GPU was shared)
+           23 and 36 — and an answer the same to the byte, graded 1 three times, got 0 while the GPU was shared).
+           The grader is the examiner's model unless LLM_MODEL_GRADER names another — of another family, since a
+           judge prefers answers it wrote itself. Each sitting records both models; a new grader grades every answer
+           anew, and a score is compared only with sittings by the same grader
     score  100 × points / (2 × questions); per core question the same — open below 25, answered from 75
     loop   the practice set's open questions are the learning cycle's first gaps (learning.gaps): research goes where
            practice is weakest — and the exam's next sitting shows whether the graph learned the subject
@@ -64,7 +67,7 @@ from agents.validator import validate
 from core import activity, auth, charter, kg, near, passages, sources
 from core import database as kgdb
 from core.database import ArcadeDB, now
-from core.llm import model_for, model_settings
+from core.llm import model_for, model_name, model_settings
 
 RESEARCH_URL = os.getenv("SOVEREIGN_RESEARCH_URL", "http://localhost:8070").rstrip("/")
 MAX_QUESTIONS = 36    # three per core question and page (basic, working, deep), twelve core questions at most
@@ -92,6 +95,9 @@ COMPARED = "exam_compare"    # Setting key: the latest sitting of every answerer
 RUN_JSON = ("items", "cores", "graph")
 VERSION_JSON = ("value", "sketches")   # of an ExamVersion document
 MODEL = model_for("examiner")
+# Who grades the answers: LLM_MODEL_GRADER, else the examiner's model. A judge prefers answers it wrote itself
+# (Panickssery et al. 2024), so a model of another family can grade what the examiner and the baselines answer.
+GRADE_MODEL = model_for("grader")
 
 _running: set[str] = set()
 _comparing: set[str] = set()   # domains whose answerers are sitting one after the other (sit_all)
@@ -401,8 +407,17 @@ COMPARE = """You compare a knowledge graph's ANSWER to a question with the REFER
 - points 0: it doesn't give it — an answer saying the information is missing is 0
 - conflict: true when it states something that contradicts the reference
 Judge the content, not the language."""
-# Who grades: another prompt or model grades every answer anew.
-GRADER = hashlib.sha1(f"{COMPARE}|{getattr(MODEL, 'model_name', MODEL)}".encode()).hexdigest()[:8]
+
+
+def _graded_by(model) -> str:
+    """A grader's id: another prompt or model grades every answer anew."""
+    return hashlib.sha1(f"{COMPARE}|{getattr(model, 'model_name', model)}".encode()).hexdigest()[:8]
+
+
+# Unset, LLM_MODEL_GRADER keeps the id the examiner's model always had, so the grades already given stand.
+GRADER = _graded_by(GRADE_MODEL)
+# What each sitting records: the model that wrote the answers and the one that graded them, as the KG started with.
+MODELS = {"answer_model": model_name("examiner"), "grader_model": model_name("grader")}
 
 
 def running(domain: str) -> bool:
@@ -424,15 +439,16 @@ def _alike(a: str, b: str) -> bool:
     return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.6
 
 
-async def _ask(output_type, system_prompt: str, prompt: str, decisive: bool = False, exact: bool = False):
+async def _ask(output_type, system_prompt: str, prompt: str, decisive: bool = False, exact: bool = False,
+               role: str = "examiner"):
     """One structured answer, asked once more with more retries when the model's output doesn't fit: one answer the
     model can't shape must not stop the exam. `exact`: temperature 0 — the same graph gets the same answer and grade
     (at 0.1 one graph scored 41, 23 and 36: answers took either side of a debate, one answer was graded 1, 0 and 1 —
-    2026-10-28)."""
+    2026-10-28). `role`: "grader" asks the grader's model (GRADE_MODEL), else the examiner's."""
     def agent(retries: int) -> Agent:
-        settings = {**model_settings("examiner", decisive=decisive), **({"temperature": 0.0} if exact else {})}
-        return Agent(MODEL, name="examiner", model_settings=settings, output_type=output_type, retries=retries,
-                     system_prompt=system_prompt)
+        settings = {**model_settings(role, decisive=decisive), **({"temperature": 0.0} if exact else {})}
+        return Agent(GRADE_MODEL if role == "grader" else MODEL, name=role, model_settings=settings,
+                     output_type=output_type, retries=retries, system_prompt=system_prompt)
     try:
         return (await agent(2).run(prompt)).output
     except UnexpectedModelBehavior as e:
@@ -852,7 +868,7 @@ async def _grade(domain: str, q: dict, facts: list[dict], memo: dict | None = No
         v.points, v.conflict = known
         return v
     g = await _ask(Grade, COMPARE, f"QUESTION: {q['question']}\nREFERENCE: {q['answer']}\nANSWER: {v.answer}",
-                   exact=True)
+                   exact=True, role="grader")
     v.points, v.conflict = g.points, g.conflict
     return v
 
@@ -943,6 +959,7 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
            "total": len(items), "items": items, "cores": cores,
            "graph": {"entities": stats["entity_count"], "facts": stats["fact_count"]},
            "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
+           "grader": GRADER, **MODELS,
            **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
            **({"batch": batch} if batch else {})}
     return await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON)
@@ -1050,9 +1067,10 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
     """The latest comparison (sit_all), None before the first: {kind, batch, started_at, finished_at, failed: {answerer:
     why it did not sit}, running, interrupted (the KG restarted during it), version, graph: {entities, facts} when it
     sat, answerers: [{answerer, version, score, answered, partial, open, conflicts, ungraded, total, shown: characters
-    shown per question on average, seconds}] in the order they sat, versus: [{answerer, graph_ahead, even,
-    graph_behind}] — question by question, the graph's points against each baseline's on the same version — cores:
-    [{core, question, scores: {answerer: score}}], tiers: [{tier, scores}]}."""
+    shown per question on average, seconds}] in the order they sat, answer_model / grader_model: who wrote and who
+    graded the answers, versus: [{answerer, graph_ahead, even, graph_behind}] — question by question, the graph's
+    points against each baseline's on the same version — cores: [{core, question, scores: {answerer: score}}], tiers:
+    [{tier, scores}]}."""
     doc = await _setting(db, domain, COMPARED)
     if not doc:
         return None
@@ -1078,6 +1096,7 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
     return {**record, "running": comparing(domain) and not record.get("finished_at"),
             "interrupted": not record.get("finished_at") and not comparing(domain),
             "version": first and first["version"], "graph": first and first["graph"],
+            **{k: first and first.get(k) for k in MODELS},
             "answerers": [{"answerer": name, **{k: r.get(k) for k in ("version", "score", "answered", "partial", "open",
                                                                       "conflicts", "total", "seconds")},
                            "ungraded": sum(not x.get("evidence") for x in r["items"]),
@@ -1101,6 +1120,9 @@ def markdown(c: dict | None) -> str:
     if c["graph"]:
         out += [f"Version {c['version']} of the set; the graph held {c['graph']['entities']:,} entities and "
                 f"{c['graph']['facts']:,} facts.", ""]
+    if (wrote := c.get("answer_model")) and (graded := c.get("grader_model")):
+        out += [f"Answers written by `{wrote}`, graded by `{graded}`." if graded != wrote else
+                f"Answers written and graded by `{wrote}`, the same model (LLM_MODEL_GRADER sets another).", ""]
     out += ["| Answerer | Score | Answered | Partial | Open | Conflicts | Not graded | Characters shown per question |",
             "|---|---:|---:|---:|---:|---:|---:|---:|"]
     out += [f"| {a['answerer']} | {a['score']} | {a['answered']} | {a['partial']} | {a['open']} | {a['conflicts']} | "
@@ -1134,10 +1156,20 @@ async def _sittings(db: ArcadeDB, domain: str, kind: str, by: str, json_fields: 
 
 async def history(db: ArcadeDB, domain: str, limit: int = 60, kind: str = "exam", by: str = GRAPH.name) -> list[dict]:
     """Sittings, oldest first, without their answers: {uid, created_at, version, score, answered, partial, open,
-    total, graph} — the graph's unless another answerer is asked for (`by`)."""
+    total, graph, grader, answer_model, grader_model} — the graph's unless another answerer is asked for (`by`).
+    A sitting from before graders were recorded has the examiner's grader and no models."""
     rows = await _sittings(db, domain, kind, by, ("graph",), limit)
-    keep = ("uid", "created_at", "version", "score", "answered", "partial", "open", "total", "graph")
-    return [{k: r.get(k) for k in keep} for r in reversed(rows)]
+    keep = ("uid", "created_at", "version", "score", "answered", "partial", "open", "total", "graph", "grader",
+            *MODELS)
+    return [{**{k: r.get(k) for k in keep}, "grader": r.get("grader") or _graded_by(MODEL)} for r in reversed(rows)]
+
+
+def _comparable(a: dict, b: dict) -> bool:
+    """Two sittings whose scores tell a change in the graph: the same version, graded by the same grader — another
+    grader moves the score with nothing learned. A sitting from before graders were recorded was graded by the
+    examiner's model."""
+    before = _graded_by(MODEL)
+    return a["version"] == b["version"] and (a.get("grader") or before) == (b.get("grader") or before)
 
 
 async def latest(db: ArcadeDB, domain: str, kind: str = "exam", by: str = GRAPH.name) -> dict | None:
@@ -1172,7 +1204,7 @@ async def results(db: ArcadeDB, domain: str) -> dict | None:
     run, runs = await latest(db, domain), await history(db, domain, 30)
     if not run:
         return None
-    same = [r for r in runs if r["version"] == run["version"]]
+    same = [r for r in runs if _comparable(r, run)]
     sat = await _practised(db, domain)
     return {"score": run["score"], "taken_at": run["created_at"], "first_score": same[0]["score"] if same else None,
             "sittings": len(same), "answered": run["answered"], "partial": run["partial"], "open": run["open"],
@@ -1189,7 +1221,7 @@ async def line(db: ArcadeDB, domain: str) -> str:
     if not runs:
         return ""
     last = runs[-1]
-    before = runs[-2] if len(runs) > 1 and runs[-2]["version"] == last["version"] else None
+    before = runs[-2] if len(runs) > 1 and _comparable(runs[-2], last) else None
     change = f" (was {before['score']})" if before else ""
     return (f"EXAM (the research charter's questions, answered from the graph alone): {last['score']}/100{change} — "
             f"{last['answered']} of {last['total']} answered, {last['open']} open")

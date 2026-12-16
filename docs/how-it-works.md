@@ -115,7 +115,9 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   question by question the graph against each (better, even, worse), and each answerer's score per core question
   and level. One that can't sit (no report yet, the web search down) is listed with why.
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
-  write and grade it. (Methods: roundtrip-consistent question generation, Alberti et al. 2019; premise verification
+  write and grade it, and `LLM_MODEL_GRADER` has a model of another family grade the answers, since a judge tends to
+  prefer its own. Each sitting records the model that wrote its answers and the one that graded them; a new grader
+  grades every answer anew, and the briefing compares a score only with sittings by the same grader. (Methods: roundtrip-consistent question generation, Alberti et al. 2019; premise verification
   against retrieved evidence, EMNLP 2025; claim-level checking as in DeepMind's SAFE; answering in isolation as in
   Chain-of-Verification's factored variant.)
 - **Facts you can audit.** The exam measures answers; the audit measures what the graph holds. `POST

@@ -209,7 +209,9 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
 
   if (!state) return <div className="p-4 text-xs text-faint">{error ?? 'Loading…'}</div>;
   const run = state.latest;
-  const current = run ? state.history.filter(h => h.version === run.version) : [];
+  const grader = state.history[state.history.length - 1]?.grader;   // the latest sitting's
+  const current = run ? state.history.filter(h => h.version === run.version && h.grader === grader) : [];
+  const regraded = run ? state.history.some(h => h.version === run.version && h.grader !== grader) : false;
   const first = current[0];
   const delta = run && first && current.length > 1 ? run.score - first.score : null;
   const older = run ? state.history.filter(h => h.version !== run.version) : [];
@@ -266,7 +268,10 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
             <div className="font-mono text-[10px] tracking-widest text-faint uppercase">Score over time</div>
             <ScoreChart sittings={current} />
             {current.length === 1 && <p className="text-[10.5px] text-faint">One sitting so far — the line grows with every learning cycle.</p>}
-            {older.length > 0 && (
+            {regraded && (
+              <p className="text-[10.5px] text-faint">Another model grades the exam since {day(current[0].created_at)}, so the line starts again; earlier scores are in the table.</p>
+            )}
+            {older.length > 0 && !regraded && (
               <p className="text-[10.5px] text-faint">The charter's questions changed on {day(current[0].created_at)}, so a new exam began; earlier scores are in the table.</p>
             )}
             <button onClick={() => setTable(t => !t)} className="text-[10.5px] text-faint underline hover:text-ink">{table ? 'Hide' : 'Show'} every sitting</button>

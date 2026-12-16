@@ -89,7 +89,7 @@ running the lab, labeling, or a decision.
   - [x] The Head reads the exam's score, never its questions or reference answers; its questions to research are the practice set's (2026-12-13)
   - [x] Every version of the exam is kept as it was set, with its date, when a new one replaces it (2026-12-14)
   - [x] A replaced version's sources stay held out, so it can be sat again later (2026-12-15)
-- [ ] The grader can be another model family (env), recorded with each sitting
+- [x] The grader can be another model family (env), recorded with each sitting (2026-12-16)
 - [ ] More questions, repeated sittings, scores with confidence intervals
 - [ ] Questions carry dates; false-premise and unanswerable questions
 - [ ] Past graph snapshots re-sit the same pool: a learning curve

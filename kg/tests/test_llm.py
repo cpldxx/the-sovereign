@@ -21,3 +21,16 @@ def test_a_claude_agent_on_a_local_lab_gets_only_the_effort(monkeypatch):
     assert "anthropic_effort" not in llm.model_settings("linker", decisive=True)
     assert llm.model_name("examiner") == "anthropic:claude-opus-5-5"
     assert llm.model_name() == "ollama:qwen3.6:35b"
+
+
+def test_the_grader_is_the_examiners_model_unless_set_apart(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "ollama:qwen3.6:35b")
+    monkeypatch.delenv("LLM_MODEL_EXAMINER", raising=False)
+    monkeypatch.delenv("LLM_MODEL_GRADER", raising=False)
+    assert llm.model_name("grader") == "ollama:qwen3.6:35b"
+    monkeypatch.setenv("LLM_MODEL_EXAMINER", "openai:local-model")
+    assert llm.model_name("grader") == "openai:local-model"                    # the examiner's own
+    monkeypatch.setenv("LLM_MODEL_GRADER", "anthropic:claude-opus-5-5")         # another family
+    assert llm.model_name("grader") == "anthropic:claude-opus-5-5"
+    assert llm.model_settings("grader", decisive=True) == {"anthropic_effort": llm.EFFORT}
+    assert llm.model_name("examiner") == "openai:local-model"

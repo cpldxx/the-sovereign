@@ -3,7 +3,8 @@
     LLM_MODEL=ollama:qwen3.6:35b            default for every agent
     LLM_MODEL_EXTRACTOR=anthropic:claude-…  optional per-agent override (EXTRACTOR, VALIDATOR,
                                             RESOLVER, LINKER, ONTOLOGIST, SUMMARIZER, REPORTER,
-                                            STRATEGIST — also writes the charter, EXAMINER, CREW,
+                                            STRATEGIST — also writes the charter, EXAMINER, GRADER — grades
+                                            the exam's answers, else the EXAMINER's model, CREW,
                                             SEARCHER — the English and a would-be answer a Graph RAG
                                             question is searched by)
     LLM_THINKING=false                      reasoning off unless set to true (local models)
@@ -46,9 +47,18 @@ def _model(name: str) -> Model:
     return infer_model(name)
 
 
+# An agent without an override of its own uses another's: the exam's grader is the examiner unless set apart.
+INHERITS = {"grader": "examiner"}
+
+
 def model_name(agent: str = "") -> str:
-    """The "<provider>:<model>" an agent uses: its own override (LLM_MODEL_<AGENT>), else LLM_MODEL."""
-    return (agent and os.getenv(f"LLM_MODEL_{agent.upper()}")) or os.getenv("LLM_MODEL") or DEFAULT_MODEL
+    """The "<provider>:<model>" an agent uses: its own override (LLM_MODEL_<AGENT>), else the one it inherits
+    (INHERITS), else LLM_MODEL."""
+    if agent and (own := os.getenv(f"LLM_MODEL_{agent.upper()}")):
+        return own
+    if agent in INHERITS:
+        return model_name(INHERITS[agent])
+    return os.getenv("LLM_MODEL") or DEFAULT_MODEL
 
 
 def model_for(agent: str) -> Model:
