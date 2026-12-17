@@ -244,6 +244,11 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
             <div className="flex items-end gap-3">
               <span className="text-[52px] leading-none font-medium text-ink">{run.score}</span>
               <span className="pb-1.5 text-faint">/ 100</span>
+              {run.score_range && (
+                <span className="pb-1.5 text-faint" title="Where the score could lie on another draw of questions like these: a change inside it may be noise">
+                  95 % range {run.score_range[0]}–{run.score_range[1]}
+                </span>
+              )}
               {delta !== null && (
                 <span className="pb-1.5 text-dim">{delta >= 0 ? '+' : ''}{delta} since {day(first.created_at)}</span>
               )}
@@ -284,7 +289,7 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
                   {[...state.history].reverse().map(h => (
                     <tr key={h.uid} className="border-t border-line">
                       <td className="py-1">{when(h.created_at)}{h.version !== run.version && <span className="text-faint"> (exam {h.version})</span>}</td>
-                      <td className="text-ink">{h.score}</td>
+                      <td className="text-ink">{h.score}{h.score_range && <span className="text-faint"> ({h.score_range[0]}–{h.score_range[1]})</span>}</td>
                       <td>{h.answered}/{h.total}</td>
                       <td>{h.open}</td>
                       <td>{h.graph.facts.toLocaleString()}</td>

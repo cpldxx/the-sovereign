@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from core import charter, exam, kg, learning
+from core import charter, exam, kg, learning, stats
 from core import database as kgdb
 from core.exam import CoreExam, Grade, Pick, Plan, Verdict, Written
 
@@ -169,6 +169,51 @@ def test_a_graph_sitting_from_before_answerers_keeps_its_verdicts():
     assert exam._evidence(q, [{"uid": "f1", "fact": "Leqembi is an anti-amyloid antibody."}]) == "7947aaa246c3fc6f"
 
 
+def _items(points: list[int], per_page: int = 1) -> list[dict]:
+    return [{"id": f"q{i}", "points": p, "source": {"url": f"https://a.example/{i // per_page}", "title": ""}}
+            for i, p in enumerate(points)]
+
+
+def test_a_score_comes_with_a_range_and_questions_from_one_page_count_as_fewer():
+    """Where the score could lie on another draw of questions: a Wilson interval on the questions' effective number.
+    Questions written from one page rise and fall together — counted as independent they would claim more certainty
+    than they hold."""
+    half = [2] * 10 + [0] * 10
+    apart = exam.score_range(_items(half))
+    # 20 pages of one question each: the clustered variance is the plain one times 20/19 — 19 questions' worth.
+    assert apart == [round(100 * x) for x in stats.wilson(0.5, 19)]
+    assert apart[0] < 50 < apart[1]
+    # The same answers, two questions from each page and the two alike: 10 pages, 9 questions' worth — wider.
+    paired = exam.score_range(_items([2, 2] * 5 + [0, 0] * 5, per_page=2))
+    assert paired == [round(100 * x) for x in stats.wilson(0.5, 9)]
+    assert paired[0] < apart[0] and paired[1] > apart[1]
+    # More questions, a narrower range.
+    more = exam.score_range(_items(half * 4))
+    assert apart[0] < more[0] < 50 < more[1] < apart[1]
+    # Nothing answered is not certainly nothing: the range still reaches above 0.
+    nothing = exam.score_range(_items([0] * 20))
+    assert nothing[0] == 0 < nothing[1] < 25
+    # No questions, or all from one page: no spread between pages to measure.
+    assert exam.score_range([]) is None and exam.score_range(_items(half, per_page=20)) is None
+
+
+def test_the_graphs_lead_over_a_baseline_is_paired_on_the_same_questions():
+    """The lead in points with a 95 % range from the differences question by question: what the two share cancels
+    out, so a lead a few points wide can be told from noise where the two scores' ranges overlap."""
+    graph = [2] * 36 + [1] * 12 + [0] * 12
+    other = [2] * 30 + [0] * 6 + [1] * 12 + [0] * 12   # behind the graph on six questions, alike on the rest
+    pairs = [(f"https://a.example/{i}", g, b) for i, (g, b) in enumerate(zip(graph, other))]
+    found = exam._lead(pairs)
+    assert found["lead"] == 10 and 0 < found["lead_range"][0] < 10 < found["lead_range"][1]
+    # Each one's own range spans the other's score: compared apart, the two would look the same.
+    mine, theirs = exam.score_range(_items(graph)), exam.score_range(_items(other))
+    assert mine[0] < exam._score(other) and theirs[1] > exam._score(graph)
+    # Ahead on as many questions as behind: no measured difference.
+    even = exam._lead([(f"p{i}", g, b) for i, (g, b) in enumerate([(2, 0), (0, 2)] * 5)])
+    assert even["lead"] == 0 and even["lead_range"][0] < 0 < even["lead_range"][1]
+    assert exam._lead([]) == {"lead": None, "lead_range": None}
+
+
 async def test_an_unknown_answerer_never_sits():
     with pytest.raises(exam.ExamError, match="graph"):
         await exam.take(None, "d", by="nobody")
@@ -202,6 +247,8 @@ async def test_the_head_reads_the_exams_score_but_never_its_questions_or_their_a
     monkeypatch.setattr(exam, "current", current)
     seen = await exam.results(None, "d")
     assert (seen["score"], seen["first_score"], seen["sittings"], seen["conflicts"]) == (25, 10, 2, 1)
+    assert seen["score_range"] == exam.score_range(runs["exam"]["items"])   # how far two questions let it move
+    assert seen["score_range"][0] <= 25 <= seen["score_range"][1]
     assert seen["cores"] == [{"question": "Which drugs?", "score": 25, "status": "partial"}]   # the charter's own
     assert seen["open_questions"] == ["How is Leqembi given?", "Who can take Leqembi?"]         # practice, open first
     assert seen["contradicted"] == [{"question": "How is Leqembi given?", "graph_says": "No benefit."}]
@@ -439,7 +486,7 @@ async def test_a_sitting_records_who_graded_it_and_another_grader_starts_the_sco
     assert second["score"] == 50 and second["grader_model"] == "anthropic:claude-opus-5-5"
     assert [(h["score"], h["grader_model"]) for h in await exam.history(None, "d")] == [
         (100, "ollama:local-model"), (50, "anthropic:claude-opus-5-5")]
-    assert "50/100 —" in await exam.line(None, "d")                    # no "(was 100)": another grader
+    assert "50/100, 95 % range" in await exam.line(None, "d")          # no "(was 100)": another grader
     await exam.take(None, "d")
     assert "50/100 (was 50)" in await exam.line(None, "d")
 
@@ -712,13 +759,17 @@ async def test_every_answerer_sits_at_one_sitting_and_the_graph_is_compared_with
     fact = "Leqembi is an antibody that slowed decline by 27%."
     assert [a["shown"] for a in c["answerers"]] == [len(fact), round(len("Leqembi is an antibody.") / 2)]
     assert c["failed"] == {"down": "ExamError: No report on this domain yet"}
-    assert c["versus"] == [{"answerer": "pages", "graph_ahead": 1, "even": 1, "graph_behind": 0}]
+    # Two questions: the graph's lead of 50 points could be anything from behind to all the way ahead.
+    assert c["versus"] == [{"answerer": "pages", "graph_ahead": 1, "even": 1, "graph_behind": 0, "lead": 50,
+                            "lead_range": [-48, 100]}]
+    assert [a["score_range"] for a in c["answerers"]] == [[34, 100], [5, 95]]
     assert c["cores"] == [{"core": 1, "question": CHARTER["questions"][0], "scores": {"graph": 100, "pages": 50}}]
     assert c["tiers"] == [] and c["version"] == 1 and c["graph"] == {"entities": 3, "facts": 2}
     assert c["finished_at"] and not c["running"] and not c["interrupted"] and not exam.running("d")
     md = exam.markdown(c)
-    assert f"| graph | 100 | 2 | 0 | 0 | 0 | 0 | {len(fact)} |" in md and "| pages | 50 | 1 | 0 | 1 | 0 | 0 | 12 |" in md
-    assert "- down: ExamError: No report on this domain yet" in md and "| pages | 1 | 1 | 0 |" in md
+    assert f"| graph | 100 | 34 to 100 | 2 | 0 | 0 | 0 | 0 | {len(fact)} |" in md
+    assert "| pages | 50 | 5 to 95 | 1 | 0 | 1 | 0 | 0 | 12 |" in md
+    assert "- down: ExamError: No report on this domain yet" in md and "| pages | 1 | 1 | 0 | +50 | -48 to +100 |" in md
     assert "| 1. Which drugs slow Alzheimer's decline? | 100 | 50 |" in md
     # Who wrote the answers and who graded them, said plainly when they are the same model.
     assert (c["answer_model"], c["grader_model"]) == (exam.MODELS["answer_model"], exam.MODELS["grader_model"])
@@ -727,7 +778,7 @@ async def test_every_answerer_sits_at_one_sitting_and_the_graph_is_compared_with
     apart = {**same, "grader_model": "anthropic:claude-opus-5-5"}
     assert "Answers written by `ollama:local-model`, graded by `anthropic:claude-opus-5-5`." in exam.markdown(apart)
     # The graph's sitting is one of its series like any other; the baseline's stays in its own.
-    assert [h["score"] for h in await exam.history(None, "d")] == [100]
+    assert [(h["score"], h["score_range"]) for h in await exam.history(None, "d")] == [(100, [34, 100])]
     assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]
 
 

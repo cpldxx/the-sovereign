@@ -5,7 +5,7 @@ import io
 
 import pytest
 
-from core import audit, auth
+from core import audit, auth, stats
 from core import database as kgdb
 
 
@@ -243,10 +243,10 @@ def test_precision_weighs_each_stratum_by_the_facts_it_holds_not_by_the_labels_i
 def test_precision_comes_with_a_range_that_narrows_as_labels_come_in():
     overall = audit.precision(_labeled())["overall"]
     # 100^2 / (90^2 / 10 + 10^2 / 4) = 11.98 effective labels.
-    low, high = audit._wilson(0.86, 10000 / 835)
+    low, high = stats.wilson(0.86, 10000 / 835)
     assert (overall["low"], overall["high"]) == (round(low, 4), round(high, 4))
     assert 0.5 < overall["low"] < 0.86 < overall["high"] < 1.0
-    assert audit._wilson(0.5, 100) == pytest.approx((0.404, 0.596), abs=0.001)             # the textbook value
+    assert stats.wilson(0.5, 100) == pytest.approx((0.404, 0.596), abs=0.001)             # the textbook value
     more = _labeled()
     more["items"] += [{"uid": f"m{i}", "relation": "supplies", "band": "0.85-0.95", "status": "valid",
                        "label": "correct" if i % 10 else "wrong"} for i in range(40)]

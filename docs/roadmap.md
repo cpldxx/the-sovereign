@@ -91,6 +91,11 @@ running the lab, labeling, or a decision.
   - [x] A replaced version's sources stay held out, so it can be sat again later (2026-12-15)
 - [x] The grader can be another model family (env), recorded with each sitting (2026-12-16)
 - [ ] More questions, repeated sittings, scores with confidence intervals
+  - [x] Every score with a 95 % range, questions from one page counted as fewer; the graph's lead over each baseline
+    with a range, paired on the same questions (2026-12-17)
+  - [ ] Repeated sittings: the same graph sat again with answers and grades written anew, the spread between them
+    reported (the grading noise floor)
+  - [ ] More questions per core question, within the time a sitting may take
 - [ ] Questions carry dates; false-premise and unanswerable questions
 - [ ] Past graph snapshots re-sit the same pool: a learning curve
 - [ ] *(owner)* Grade a sample of answers by hand

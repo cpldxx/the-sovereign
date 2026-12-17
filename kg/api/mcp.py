@@ -320,9 +320,10 @@ async def suggest_charter(domain: str, text: str, kind: Literal["question", "sco
 
 @tool("readonly")
 async def exam_results(domain: str) -> dict:
-    """How much of the research charter the graph can answer: the latest exam score (0-100) and the one before, each
-    core question's state (answered / partial / open) — and, from the practice set, the questions still open (where
-    research should go) and those the graph contradicts: none until the practice set has been sat, though the counts
+    """How much of the research charter the graph can answer: the latest exam score (0-100) with its 95 % range (a
+    change inside it may be noise) and the one this exam began with, each core question's state (answered / partial /
+    open) — and, from the practice set, the questions still open (where research should go) and those the graph
+    contradicts: none until the practice set has been sat, though the counts
     hold. The exam's own questions are never shown: it only measures.
     Use it when asked how much the domain knows, how it has grown, or what it still can't answer."""
     _require(domain)

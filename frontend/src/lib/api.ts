@@ -196,6 +196,9 @@ export interface ExamSitting {
   created_at: string;
   version: number;
   score: number;
+  /** 95 % range [low, high]: where the score could lie on another draw of questions like these (questions from one
+   * page counted as fewer). null without questions, or with them all from one page. */
+  score_range?: [number, number] | null;
   answered: number;
   partial: number;
   open: number;

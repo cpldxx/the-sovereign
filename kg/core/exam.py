@@ -26,7 +26,10 @@
            The grader is the examiner's model unless LLM_MODEL_GRADER names another — of another family, since a
            judge prefers answers it wrote itself. Each sitting records both models; a new grader grades every answer
            anew, and a score is compared only with sittings by the same grader
-    score  100 × points / (2 × questions); per core question the same — open below 25, answered from 75
+    score  100 × points / (2 × questions); per core question the same — open below 25, answered from 75. With it its
+           95 % range (score_range): where the score could lie on another draw of questions like these. Questions
+           written from one page rise and fall together, so they count as fewer (clustered by page) — a few points'
+           change between sittings is often inside it
     loop   the practice set's open questions are the learning cycle's first gaps (learning.gaps): research goes where
            practice is weakest — and the exam's next sitting shows whether the graph learned the subject
     who    the graph is one answerer (Answerer): answerers without it sit the same questions, graded by the same grader,
@@ -39,7 +42,8 @@
            records the characters its answerer was shown. Each answerer's sittings are a series of their own; the
            scores, the briefing and research's gaps read only the graph's
     compare all answerers at one sitting, one after the other on the same version (sit_all): their scores side by
-           side, question by question the graph against each, per core question and level (comparison)
+           side, question by question the graph against each — and the graph's lead over each with its 95 % range,
+           paired on the same questions — per core question and level (comparison)
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches",
@@ -52,6 +56,7 @@ Its sources stay held out (held_out), so it can be sat again later.
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -64,7 +69,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from agents.validator import validate
-from core import activity, auth, charter, kg, near, passages, sources
+from core import activity, auth, charter, kg, near, passages, sources, stats
 from core import database as kgdb
 from core.database import ArcadeDB, now
 from core.llm import model_for, model_name, model_settings
@@ -879,6 +884,63 @@ def _status(score: int | None) -> str:
     return "answered" if score >= ANSWERED else "partial" if score >= PARTIAL else "open"
 
 
+def _page(x: dict) -> str:
+    """What a question's points are counted with: its source page. Questions written from one page rise and fall
+    together — the graph learned that subject, or it didn't."""
+    return (x.get("source") or {}).get("url") or x.get("id") or x.get("question", "")
+
+
+def _spread(values: list[tuple[str, float]]) -> tuple[float, float, float]:
+    """The mean of per-question values — (page, value) each — and its variance two ways: the questions independent,
+    and clustered by page: each page's deviations summed, then squared, times G / (G - 1) for G pages (inf with one
+    page: no spread between pages to measure). Clustered as for questions written from one passage (Miller 2024,
+    "Adding Error Bars to Evals", arXiv 2411.00640)."""
+    n = len(values)
+    mean = sum(v for _, v in values) / n
+    pages: dict[str, float] = {}
+    for page, v in values:
+        pages[page] = pages.get(page, 0.0) + v - mean
+    g = len(pages)
+    independent = sum((v - mean) ** 2 for _, v in values) / n ** 2
+    clustered = g / (g - 1) * sum(d * d for d in pages.values()) / n ** 2 if g > 1 else math.inf
+    return mean, independent, clustered
+
+
+def score_range(items: list[dict]) -> list[int] | None:
+    """A sitting's 95 % range [low, high] on 0-100: where its score could lie on another draw of questions from such
+    sources. A Wilson interval of the share of points on the questions' effective number: their count over the design
+    effect of sharing pages (Kish; never below 1). Points of 0, 1/2 and 1 vary no more than a yes or a no, so it errs
+    wide. None without questions, or with them all from one page."""
+    if not items:
+        return None
+    share, independent, clustered = _spread([(_page(x), x["points"] / 2) for x in items])
+    if math.isinf(clustered):
+        return None
+    effect = max(1.0, clustered / independent) if independent else 1.0
+    low, high = stats.wilson(share, len(items) / effect)
+    return [round(100 * low), round(100 * high)]
+
+
+def _lead(pairs: list[tuple[str, int, int]]) -> dict:
+    """The graph's lead over another answerer on the same questions — (page, the graph's points, the other's) each — on
+    0-100, with its 95 % range: the mean difference +- 1.96 clustered standard errors. Paired, so what the two share
+    cancels out; a range that spans 0 is no measured difference. Every question differing alike (two answerers who
+    answer the same throughout) gives a range without width: read it with the counts."""
+    if not pairs:
+        return {"lead": None, "lead_range": None}
+    mean, _, clustered = _spread([(page, (g - b) / 2) for page, g, b in pairs])
+    if math.isinf(clustered):
+        return {"lead": round(100 * mean), "lead_range": None}
+    half = 100 * stats.Z * math.sqrt(clustered)
+    return {"lead": round(100 * mean),
+            "lead_range": [max(-100, round(100 * mean - half)), min(100, round(100 * mean + half))]}
+
+
+def _ranged(run: dict) -> dict:
+    """A sitting with its score's 95 % range, from its answers: sittings from before ranges have one too."""
+    return {**run, "score_range": score_range(run.get("items") or [])}
+
+
 def _evidence(q: dict, found: list[dict], who: Answerer = GRAPH) -> str:
     """What a verdict follows from: the question, its reference and what the answerer was shown — and, shown nothing by
     design, its prompt (else a new prompt would never be asked: the same nothing is shown at every sitting)."""
@@ -962,7 +1024,7 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
            "grader": GRADER, **MODELS,
            **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
            **({"batch": batch} if batch else {})}
-    return await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON)
+    return _ranged(await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON))
 
 
 def start(db: ArcadeDB, domain: str, fresh: bool = False, kinds: tuple[str, ...] = ("practice", "exam")) -> bool:
@@ -1066,11 +1128,11 @@ def _score(points: list[int]) -> int | None:
 async def comparison(db: ArcadeDB, domain: str) -> dict | None:
     """The latest comparison (sit_all), None before the first: {kind, batch, started_at, finished_at, failed: {answerer:
     why it did not sit}, running, interrupted (the KG restarted during it), version, graph: {entities, facts} when it
-    sat, answerers: [{answerer, version, score, answered, partial, open, conflicts, ungraded, total, shown: characters
-    shown per question on average, seconds}] in the order they sat, answer_model / grader_model: who wrote and who
-    graded the answers, versus: [{answerer, graph_ahead, even, graph_behind}] — question by question, the graph's
-    points against each baseline's on the same version — cores: [{core, question, scores: {answerer: score}}], tiers:
-    [{tier, scores}]}."""
+    sat, answerers: [{answerer, version, score, score_range, answered, partial, open, conflicts, ungraded, total, shown:
+    characters shown per question on average, seconds}] in the order they sat, answer_model / grader_model: who wrote
+    and who graded the answers, versus: [{answerer, graph_ahead, even, graph_behind, lead, lead_range}] — question by
+    question, the graph's points against each baseline's on the same version, and its lead with a 95 % range — cores:
+    [{core, question, scores: {answerer: score}}], tiers: [{tier, scores}]}."""
     doc = await _setting(db, domain, COMPARED)
     if not doc:
         return None
@@ -1085,9 +1147,10 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
         mine = {x["id"]: x["points"] for x in graph["items"]}
         for name, r in sat.items():
             if name != GRAPH.name and r["version"] == graph["version"]:
-                pairs = [(mine[x["id"]], x["points"]) for x in r["items"] if x["id"] in mine]
-                versus.append({"answerer": name, "graph_ahead": sum(g > b for g, b in pairs),
-                               "even": sum(g == b for g, b in pairs), "graph_behind": sum(g < b for g, b in pairs)})
+                pairs = [(_page(x), mine[x["id"]], x["points"]) for x in r["items"] if x["id"] in mine]
+                versus.append({"answerer": name, "graph_ahead": sum(g > b for _, g, b in pairs),
+                               "even": sum(g == b for _, g, b in pairs), "graph_behind": sum(g < b for _, g, b in pairs),
+                               **_lead(pairs)})
 
     def scores(test) -> dict[str, int | None]:
         return {name: _score([x["points"] for x in r["items"] if test(x)]) for name, r in sat.items()}
@@ -1099,6 +1162,7 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
             **{k: first and first.get(k) for k in MODELS},
             "answerers": [{"answerer": name, **{k: r.get(k) for k in ("version", "score", "answered", "partial", "open",
                                                                       "conflicts", "total", "seconds")},
+                           "score_range": score_range(r["items"]),
                            "ungraded": sum(not x.get("evidence") for x in r["items"]),
                            "shown": round(sum(x.get("shown") or 0 for x in r["items"]) / max(len(r["items"]), 1))}
                           for name, r in sat.items()],
@@ -1106,6 +1170,13 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
             "cores": [{"core": c["core"], "question": c["question"],
                        "scores": scores(lambda x, c=c: x["core"] == c["core"])} for c in (first or {}).get("cores", [])],
             "tiers": [t for t in tiers if any(s is not None for s in t["scores"].values())]}
+
+
+def _span(r: list[int] | None, signed: bool = False) -> str:
+    """A 95 % range as a table cell: "28 to 42", "-3 to +21" (`signed`), "–" when there is none."""
+    if not r:
+        return "–"
+    return " to ".join(format(x, "+d" if signed else "d") for x in r)
 
 
 def markdown(c: dict | None) -> str:
@@ -1123,16 +1194,20 @@ def markdown(c: dict | None) -> str:
     if (wrote := c.get("answer_model")) and (graded := c.get("grader_model")):
         out += [f"Answers written by `{wrote}`, graded by `{graded}`." if graded != wrote else
                 f"Answers written and graded by `{wrote}`, the same model (LLM_MODEL_GRADER sets another).", ""]
-    out += ["| Answerer | Score | Answered | Partial | Open | Conflicts | Not graded | Characters shown per question |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|"]
-    out += [f"| {a['answerer']} | {a['score']} | {a['answered']} | {a['partial']} | {a['open']} | {a['conflicts']} | "
-            f"{a['ungraded']} | {a['shown']:,} |" for a in c["answerers"]]
+    out += ["| Answerer | Score | 95 % range | Answered | Partial | Open | Conflicts | Not graded | "
+            "Characters shown per question |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    out += [f"| {a['answerer']} | {a['score']} | {_span(a.get('score_range'))} | {a['answered']} | {a['partial']} | "
+            f"{a['open']} | {a['conflicts']} | {a['ungraded']} | {a['shown']:,} |" for a in c["answerers"]]
     if c["failed"]:
         out += ["", "Did not sit:", ""] + [f"- {name}: {why}" for name, why in c["failed"].items()]
     if c["versus"]:
-        out += ["", "Question by question, the graph against each:", "",
-                "| Against | Graph better | Even | Graph worse |", "|---|---:|---:|---:|"]
-        out += [f"| {v['answerer']} | {v['graph_ahead']} | {v['even']} | {v['graph_behind']} |" for v in c["versus"]]
+        out += ["", "Question by question, the graph against each — its lead in points, with a 95 % range: one that "
+                "spans 0 is no measured difference:", "",
+                "| Against | Graph better | Even | Graph worse | Graph's lead | 95 % range |",
+                "|---|---:|---:|---:|---:|---:|"]
+        out += [f"| {v['answerer']} | {v['graph_ahead']} | {v['even']} | {v['graph_behind']} | "
+                f"{'–' if v.get('lead') is None else format(v['lead'], '+d')} | "
+                f"{_span(v.get('lead_range'), signed=True)} |" for v in c["versus"]]
     names = [a["answerer"] for a in c["answerers"]]
     for title, rows in (("Core question", [(f"{r['core']}. {r['question']}", r["scores"]) for r in c["cores"]]),
                         ("Level", [(r["tier"], r["scores"]) for r in c["tiers"]])):
@@ -1155,13 +1230,14 @@ async def _sittings(db: ArcadeDB, domain: str, kind: str, by: str, json_fields: 
 
 
 async def history(db: ArcadeDB, domain: str, limit: int = 60, kind: str = "exam", by: str = GRAPH.name) -> list[dict]:
-    """Sittings, oldest first, without their answers: {uid, created_at, version, score, answered, partial, open,
-    total, graph, grader, answer_model, grader_model} — the graph's unless another answerer is asked for (`by`).
-    A sitting from before graders were recorded has the examiner's grader and no models."""
-    rows = await _sittings(db, domain, kind, by, ("graph",), limit)
+    """Sittings, oldest first, without their answers: {uid, created_at, version, score, score_range, answered,
+    partial, open, total, graph, grader, answer_model, grader_model} — the graph's unless another answerer is asked
+    for (`by`). A sitting from before graders were recorded has the examiner's grader and no models."""
+    rows = await _sittings(db, domain, kind, by, ("graph", "items"), limit)
     keep = ("uid", "created_at", "version", "score", "answered", "partial", "open", "total", "graph", "grader",
             *MODELS)
-    return [{**{k: r.get(k) for k in keep}, "grader": r.get("grader") or _graded_by(MODEL)} for r in reversed(rows)]
+    return [{**{k: r.get(k) for k in keep}, "grader": r.get("grader") or _graded_by(MODEL),
+             "score_range": score_range(r.get("items") or [])} for r in reversed(rows)]
 
 
 def _comparable(a: dict, b: dict) -> bool:
@@ -1174,7 +1250,7 @@ def _comparable(a: dict, b: dict) -> bool:
 
 async def latest(db: ArcadeDB, domain: str, kind: str = "exam", by: str = GRAPH.name) -> dict | None:
     rows = await _sittings(db, domain, kind, by, RUN_JSON, 1)
-    return rows[0] if rows else None
+    return _ranged(rows[0]) if rows else None
 
 
 async def open_questions(db: ArcadeDB, domain: str, n: int = 8) -> list[str]:
@@ -1195,18 +1271,19 @@ def _open(items: list[dict], n: int) -> list[str]:
 
 
 async def results(db: ArcadeDB, domain: str) -> dict | None:
-    """The exam as an agent may read it (the Head's exam_results), None before the first sitting: the score and the
-    one this version began with, the counts, each core question's state — and nothing of the exam's own: none of its
-    questions, no reference answer. The Head assigns research and stores findings: shown the exam's open questions it
-    could research them, and shown what their sources say it could store the answers — the exam would steer what is
-    learned. Where research should go (`open_questions`) and what the graph contradicts (`contradicted`, without what
+    """The exam as an agent may read it (the Head's exam_results), None before the first sitting: the score with its
+    95 % range and the one this version began with, the counts, each core question's state — and nothing of the exam's
+    own: none of its questions, no reference answer. The Head assigns research and stores findings: shown the exam's
+    open questions it could research them, and shown what their sources say it could store the answers — the exam
+    would steer what is learned. Where research should go (`open_questions`) and what the graph contradicts (`contradicted`, without what
     the source says) come from the practice set's latest sitting: none until it is sat as it stands."""
     run, runs = await latest(db, domain), await history(db, domain, 30)
     if not run:
         return None
     same = [r for r in runs if _comparable(r, run)]
     sat = await _practised(db, domain)
-    return {"score": run["score"], "taken_at": run["created_at"], "first_score": same[0]["score"] if same else None,
+    return {"score": run["score"], "score_range": score_range(run.get("items") or []), "taken_at": run["created_at"],
+            "first_score": same[0]["score"] if same else None,
             "sittings": len(same), "answered": run["answered"], "partial": run["partial"], "open": run["open"],
             "conflicts": run.get("conflicts") or 0,
             "cores": [{k: c[k] for k in ("question", "score", "status")} for c in run["cores"]],
@@ -1216,12 +1293,13 @@ async def results(db: ArcadeDB, domain: str) -> dict | None:
 
 
 async def line(db: ArcadeDB, domain: str) -> str:
-    """The exam for a briefing: the latest score and the one before it, in the same exam."""
+    """The exam for a briefing: the latest score with its 95 % range, and the one before it in the same exam."""
     runs = await history(db, domain, 2)
     if not runs:
         return ""
     last = runs[-1]
     before = runs[-2] if len(runs) > 1 and _comparable(runs[-2], last) else None
     change = f" (was {before['score']})" if before else ""
-    return (f"EXAM (the research charter's questions, answered from the graph alone): {last['score']}/100{change} — "
-            f"{last['answered']} of {last['total']} answered, {last['open']} open")
+    span = f", 95 % range {_span(last['score_range'])}" if last.get("score_range") else ""
+    return (f"EXAM (the research charter's questions, answered from the graph alone): {last['score']}/100{change}"
+            f"{span} — {last['answered']} of {last['total']} answered, {last['open']} open")

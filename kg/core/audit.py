@@ -36,6 +36,7 @@ from collections import Counter
 from core import database as kgdb
 from core.database import ArcadeDB
 from core.learning import FORGOTTEN
+from core.stats import wilson
 
 SIZE = 200          # facts drawn by default: what one person labels in a sitting or two
 # Weight bands. One source alone is trusted at one of the Validator's steps (0.35 rumor, 0.55 analysis, 0.75 reputable
@@ -47,7 +48,6 @@ AUDIT_JSON = ("bands", "strata", "items")
 LABELS = ("correct", "wrong", "unsure")
 NOTE_MAX = 1000
 STATUSES = ("valid", "superseded", "forgotten")
-Z = 1.96            # 95 %
 CSV_COLUMNS = ("uid", "relation", "status", "band", "weight", "evidence", "represents", "source_name", "fact",
                "target_name", "invalid_reason", "pages", "label", "note")
 
@@ -180,14 +180,6 @@ async def label(db: ArcadeDB, domain: str, audit_uid: str, fact_uid: str, value:
     return item
 
 
-def _wilson(p: float, n: float) -> tuple[float, float]:
-    """The 95 % Wilson score interval of a share p seen in n trials."""
-    z2 = Z * Z
-    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
-    half = Z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
-    return max(0.0, centre - half), min(1.0, centre + half)
-
-
 def _estimate(strata: list[dict]) -> dict:
     """Precision over these strata ({facts, sampled, correct, wrong, unsure} each): every stratum with a decided label
     weighs its facts; the others are left out and lower `covered`."""
@@ -202,7 +194,7 @@ def _estimate(strata: list[dict]) -> dict:
     if covered:
         p = sum(n * correct / d for n, correct, d in decided) / covered
         # Each decided label stands for n / d facts: the effective number of labels is (sum w)^2 / sum w^2.
-        low, high = _wilson(p, covered ** 2 / sum(n * n / d for n, _, d in decided))
+        low, high = wilson(p, covered ** 2 / sum(n * n / d for n, _, d in decided))
         out.update(precision=round(p, 4), low=round(low, 4), high=round(high, 4))
     return out
 
