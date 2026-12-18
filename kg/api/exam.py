@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core import auth, exam
 
@@ -90,6 +90,45 @@ async def api_comparison(domain_name: str, req: Request, format: Literal["json",
     if format == "markdown":
         return PlainTextResponse(exam.markdown(found))
     return {"running": exam.comparing(domain_name), "comparison": found}
+
+
+class Resit(BaseModel):
+    wait: bool = False   # sit now and return the spread (an hour or more with a local model); else in the background
+    kind: Literal["exam", "practice"] = "exam"
+    times: int = Field(exam.RESITS, ge=2, le=5)   # sittings in a row
+
+
+@router.post("/domains/{domain_name}/exam/resit")
+async def api_resit(domain_name: str, req: Request, body: Resit | None = None):
+    """The graph sits the exam (or the practice set) `times` times in a row, every answer and grade written anew — how
+    far the score moves with nothing learned (GET). Kept out of the graph's scores. A domain without a charter is
+    skipped."""
+    auth.require(domain_name, "editor")
+    db = req.app.state.db
+    if not (await exam.charter.get(db, domain_name))["charter"]:
+        return {"skipped": "no research charter yet"}
+    body = body or Resit()
+    if body.wait:
+        try:
+            return await exam.resit(db, domain_name, body.kind, body.times)
+        except exam.Busy as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"The resit failed: {type(e).__name__}: {e}")
+    if not exam.start_resit(db, domain_name, body.kind, body.times):
+        return {"busy": True}
+    return JSONResponse({"started": True}, status_code=202)
+
+
+@router.get("/domains/{domain_name}/exam/resit")
+async def api_noise(domain_name: str, req: Request, format: Literal["json", "markdown"] = "json"):
+    """The latest resit ({running, resit}; null before the first): each sitting's score and how far they lie apart —
+    or, with format=markdown, what `./sovereign resit` prints."""
+    auth.require(domain_name)
+    found = await exam.noise(req.app.state.db, domain_name)
+    if format == "markdown":
+        return PlainTextResponse(exam.noise_markdown(found))
+    return {"running": exam.resitting(domain_name), "resit": found}
 
 
 @router.get("/domains/{domain_name}/exam/versions")

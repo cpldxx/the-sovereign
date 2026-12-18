@@ -78,6 +78,7 @@ Then everything runs from one command — detached, so it keeps running after th
 ./sovereign test                    # the test suite (77 checks; `test all` adds the slow ones: the model, the internet)
 ./sovereign selfcheck               # the security self-check on the running system (also nightly)
 ./sovereign compare <domain>        # every answerer sits the exam at one sitting; prints the comparison
+./sovereign resit <domain>          # the graph sits the exam 3 times anew; prints how far the score moves by itself
 ./sovereign hooks                   # git hooks: no secrets, data files, build leftovers or co-author lines in commits
 ```
 

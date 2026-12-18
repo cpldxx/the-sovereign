@@ -419,8 +419,11 @@ def sittings(monkeypatch):
     async def find_docs(db, d, type_, fields=(), where="", order="", limit=100, **params):
         if "batch" in params:   # the sittings of one comparison, in the order they sat
             return sorted((r for r in runs if r.get("batch") == params["batch"]), key=lambda r: r["n"])[:limit]
+        if "p_resit" in params:   # the sittings of one resit, in the order they sat
+            return sorted((r for r in runs if r.get("resit") == params["p_resit"]), key=lambda r: r["n"])[:limit]
         by = None if "answerer IS NULL" in where else params["answerer"]
-        mine = [r for r in runs if "kind" not in r and r.get("answerer") == by]
+        mine = [r for r in runs if "kind" not in r and r.get("answerer") == by
+                and not (r.get("resit") and "`resit` IS NULL" in where)]
         return sorted(mine, key=lambda r: -r["n"])[:limit]
 
     async def insert_doc(db, d, type_, doc, fields=()):
@@ -729,19 +732,25 @@ class _Down(_Pages):
 
 
 @pytest.fixture
-def compared(monkeypatch, sittings):
-    """Comparisons with the Setting documents stood in (returned) and three answerers: the graph, stored pages, and
-    one that can't sit."""
-    settings: dict[str, dict] = {}
+def settings(monkeypatch):
+    """The Setting documents stood in: {key: value}."""
+    kept: dict[str, dict] = {}
 
     async def setting(db, d, key):
-        return {"uid": key, "value": settings[key]} if key in settings else None
+        return {"uid": key, "value": kept[key]} if key in kept else None
 
     async def store(db, d, key, value, doc=None):
-        settings[key] = json.loads(json.dumps(value))
+        kept[key] = json.loads(json.dumps(value))
         return value
     monkeypatch.setattr(exam, "_setting", setting)
     monkeypatch.setattr(exam, "_store", store)
+    return kept
+
+
+@pytest.fixture
+def compared(monkeypatch, sittings, settings):
+    """Comparisons with the Setting documents stood in (returned) and three answerers: the graph, stored pages, and
+    one that can't sit."""
     monkeypatch.setattr(exam, "ANSWERERS", {"graph": exam.GRAPH, "pages": _Pages(), "down": _Down()})
     _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in QUESTIONS}
     return settings
@@ -814,6 +823,129 @@ async def test_a_comparison_in_the_background_holds_the_domain_until_every_answe
     compared[exam.COMPARED]["finished_at"] = None   # the KG stopped during one: what sat is shown, marked so
     c = await exam.comparison(None, "d")
     assert c["interrupted"] and "Interrupted" in exam.markdown(c)
+
+
+class _Again(_Agent):
+    """Answers and grades by sitting: the n-th time a question is answered (or graded), its n-th scripted verdict."""
+    script: dict[str, list[Verdict]] = {}
+    asked: dict[tuple[str, object], int] = {}
+
+    async def run(self, prompt):
+        _Agent.prompts.append((self.system, prompt))
+        question = prompt.split("\n")[0].removeprefix("QUESTION: ")
+        n = _Again.asked[question, self.output_type] = _Again.asked.get((question, self.output_type), 0) + 1
+        v = _Again.script[question][n - 1]
+        out = (v.answer + "".join(f" [{k}]" for k in v.facts)) if self.output_type is str else \
+            Grade(points=v.points, conflict=v.conflict)
+        return type("Run", (), {"output": out})
+
+
+@pytest.fixture
+def again(monkeypatch, sittings, settings):
+    monkeypatch.setattr(exam, "Agent", _Again)
+    _Again.asked = {}
+    return settings
+
+
+async def test_the_graph_sits_again_with_nothing_kept_and_the_spread_tells_what_moved_the_score(monkeypatch, again,
+                                                                                                sittings):
+    """The same graph, the same questions, every answer and grade written anew: how far the score moves with nothing
+    learned — the exam's own noise floor — and what moved it. The resits never stand in the graph's series, nor do
+    their verdicts carry into its next sitting."""
+    three = QUESTIONS + [{"id": "q3", "core": 1, "question": "What do blood tests show?", "answer": "Amyloid"}]
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": three}
+    monkeypatch.setattr(exam, "ensure", ensure)
+    first, second, blood = (q["question"] for q in three)
+    antibody, figure, amyloid = (Verdict(points=2, answer=a, facts=[1]) for a in
+                                 ("An antibody.", "27% over 18 months.", "Amyloid in the blood."))
+    _Again.script = {   # the series' sitting, then three resits
+        first: [antibody, antibody, Verdict(points=1, answer="An antibody.", facts=[1]), antibody],   # the grader
+        second: [figure, figure, Verdict(points=1, answer="About a quarter.", facts=[1]), figure],    # the answer
+        blood: [amyloid] * 4}
+
+    before = await exam.take(None, "d")
+    _Agent.prompts = []
+    n = await exam.resit(None, "d")
+    asked = [system for system, _ in _Agent.prompts]
+    assert asked.count(exam.ANSWER) == asked.count(exam.COMPARE) == 9    # nothing kept: all asked, three times over
+    assert [r.get("resit") for r in sittings] == [None] + [n["resit"]] * 3
+    assert (n["scores"], n["spread"], n["sd"]) == ([100, 67, 100], 33, 19.1)
+    assert {k: n[k] for k in ("questions", "steady", "regraded", "rewritten", "shown_apart", "same_answers",
+                              "ungraded", "graph_moved")} == {
+        "questions": 3, "steady": 1, "regraded": 1, "rewritten": 1, "shown_apart": 0, "same_answers": 2,
+        "ungraded": 0, "graph_moved": False}
+    assert [s["score"] for s in n["sittings"]] == [100, 67, 100] and all(s["score_range"] for s in n["sittings"])
+    assert n["version"] == 1 and not n["stopped"] and n["finished_at"] and not n["running"] and not n["interrupted"]
+    assert not exam.running("d") and not exam.resitting("d")
+    md = exam.noise_markdown(n)
+    assert "| 2 | 67 |" in md and "the score moved by 33 points" in md and "standard deviation 19.1" in md
+    assert "1 graded otherwise on the same answer (the grader alone), 1 answered otherwise from the same facts" in md
+    assert "2 answers came out the same to the letter" in md and "graph changed" not in md
+    # The graph's series is as it was: one sitting, which its next sitting keeps the verdicts of.
+    assert [h["uid"] for h in await exam.history(None, "d")] == [before["uid"]]
+    assert (await exam.latest(None, "d"))["uid"] == before["uid"] and "(was" not in await exam.line(None, "d")
+    _Agent.prompts = []
+    await exam.take(None, "d")
+    assert _Agent.prompts == []
+
+
+async def test_a_resit_tells_when_the_graph_changed_between_sittings_and_stops_at_another_set(monkeypatch, again,
+                                                                                              sittings):
+    """Research may ingest while the graph sits: other facts shown are the graph's change, not the exam's noise, and
+    said so. A charter changed during it sets another exam: the resit stops, its spread from the first set alone."""
+    sat: list[int] = []
+
+    async def ensure(db, d, fresh, kind):
+        sat.append(1)
+        return {"version": 1 if len(sat) < 3 else 2, "cores": CHARTER["questions"][:1], "questions": QUESTIONS}
+
+    async def query(db, d, question, k):
+        fact = "Leqembi is an antibody." if len(sat) < 2 else "Leqembi is an antibody against amyloid beta."
+        return {"facts": [{"uid": "f1", "fact": fact, "sources": ["e"]}]}
+
+    async def domain_stats(db, d):
+        return {"entity_count": 3, "fact_count": 2 if len(sat) < 2 else 3}
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam.kg, "query", query)
+    monkeypatch.setattr(exam.kgdb, "domain_stats", domain_stats)
+    first, second = (q["question"] for q in QUESTIONS)
+    figure = Verdict(points=2, answer="27% over 18 months.", facts=[1])
+    _Again.script = {first: [Verdict(points=2, answer="An antibody.", facts=[1]),
+                             Verdict(points=1, answer="An antibody against amyloid beta.", facts=[1])] * 2,
+                     second: [figure] * 3}
+
+    n = await exam.resit(None, "d")
+    assert len(sittings) == 3 and n["stopped"] == "sitting 3: the exam was set again (version 2)"
+    assert (n["version"], n["scores"], n["spread"], n["sd"]) == (1, [100, 75], 25, 17.7)
+    assert (n["steady"], n["regraded"], n["rewritten"], n["shown_apart"], n["graph_moved"]) == (1, 0, 0, 1, True)
+    md = exam.noise_markdown(n)
+    assert "Stopped early, at sitting 3: the exam was set again" in md and "The graph changed between sittings" in md
+    assert "sat 2 times of 3 asked for anew" in md and "sat 3 times anew" in exam.noise_markdown(
+        {**n, "sittings": n["sittings"] + n["sittings"][:1]})
+    assert "| 2 | 75 | " in md and md.count("\n| ") == 3   # the header and two sittings: none of version 2
+
+
+async def test_a_resit_holds_the_domain_until_every_sitting_is_done(again, sittings):
+    _Again.script = {q["question"]: [Verdict(points=2, answer="As the source says.", facts=[1])] * 2 for q in QUESTIONS}
+    assert await exam.noise(None, "d") is None and exam.noise_markdown(None).startswith("No resit yet")
+    with pytest.raises(exam.ExamError, match="two sittings"):
+        await exam.resit(None, "d", times=1)
+    assert not exam.running("d")
+
+    assert exam.start_resit(None, "d", times=2)
+    assert exam.running("d") and exam.resitting("d") and not exam.start_resit(None, "d")
+    assert not exam.start_all(None, "d")
+    with pytest.raises(exam.Busy):
+        await exam.take(None, "d")
+    await asyncio.gather(*exam._tasks)
+    assert not exam.running("d") and not exam.resitting("d")
+    n = await exam.noise(None, "d")
+    assert (n["scores"], n["spread"], n["sd"], n["steady"], n["same_answers"]) == ([100, 100], 0, 0.0, 2, 2)
+    again[exam.RESIT]["finished_at"] = None   # the KG stopped during one: what sat is shown, marked so
+    n = await exam.noise(None, "d")
+    assert n["interrupted"] and "Interrupted" in exam.noise_markdown(n)
 
 
 @pytest.fixture

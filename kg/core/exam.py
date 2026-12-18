@@ -44,11 +44,16 @@
     compare all answerers at one sitting, one after the other on the same version (sit_all): their scores side by
            side, question by question the graph against each — and the graph's lead over each with its 95 % range,
            paired on the same questions — per core question and level (comparison)
+    resit  the graph sits the same set again and again, every answer and grade written anew (resit): how far the score
+           moves with nothing learned — the exam's own noise floor — and what moved it, question by question: the
+           grader alone (the same answer, other points), the answer (other words from the same facts), or the graph
+           (other facts shown: it changed in between). Kept out of the graph's series: it measures the exam
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches",
-the latest comparison "exam_compare"; each sitting an ExamRun document (its `kind`: "practice", or none for the exam;
-its `answerer`, or none for the graph; its `batch` when part of a comparison). A version a new one replaced is an
+the latest comparison "exam_compare", the latest resit "exam_resit"; each sitting an ExamRun document (its `kind`:
+"practice", or none for the exam; its `answerer`, or none for the graph; its `batch` when part of a comparison, its
+`resit` when part of a resit). A version a new one replaced is an
 ExamVersion document: the set as it was (`value`), when it was set and replaced, its sources' sketches as they were.
 Its sources stay held out (held_out), so it can be sat again later.
 """
@@ -59,7 +64,9 @@ import json
 import math
 import os
 import re
+import statistics
 import time
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from urllib.parse import urldefrag, urlsplit
 
@@ -97,6 +104,8 @@ REPORT_CHARS = SEARCH_CHARS   # characters of their passages shown: live search'
 KINDS = {"exam": "exam", "practice": "exam_practice"}   # set → its Setting key
 SKETCHES = "exam_sketches"   # Setting key: {source url: its near-duplicate sketch} for both sets (held_sketches)
 COMPARED = "exam_compare"    # Setting key: the latest sitting of every answerer (sit_all) — its batch, who failed
+RESIT = "exam_resit"         # Setting key: the latest repeated sittings of the graph (resit) — its id, why it stopped
+RESITS = 3                   # sittings of a resit, unless asked for more
 RUN_JSON = ("items", "cores", "graph")
 VERSION_JSON = ("value", "sketches")   # of an ExamVersion document
 MODEL = model_for("examiner")
@@ -106,6 +115,7 @@ GRADE_MODEL = model_for("grader")
 
 _running: set[str] = set()
 _comparing: set[str] = set()   # domains whose answerers are sitting one after the other (sit_all)
+_resitting: set[str] = set()   # domains whose graph is sitting again and again (resit)
 _tasks: set[asyncio.Task] = set()
 
 
@@ -969,14 +979,16 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
         _running.discard(domain)
 
 
-async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer, batch: str = "") -> dict:
-    """A sitting (take), the domain already claimed; `batch`: the comparison it is part of (sit_all)."""
+async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer, batch: str = "",
+               resit: str = "") -> dict:
+    """A sitting (take), the domain already claimed; `batch`: the comparison it is part of (sit_all); `resit`: the
+    repeats it is one of (resit) — every answer and grade written anew, nothing kept from a sitting before."""
     started = time.monotonic()
     exam = await ensure(db, domain, fresh, kind)
     await who.prepare(db, domain, exam)
-    last = await latest(db, domain, kind, who.name)
+    last = None if resit else await latest(db, domain, kind, who.name)
     before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
-    memo = await _grades(db, domain, kind, who=who)
+    memo = {} if resit else await _grades(db, domain, kind, who=who)
     items = []
     for i, q in enumerate(exam["questions"]):
         found: list[dict] = []
@@ -1023,7 +1035,7 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
            "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
            "grader": GRADER, **MODELS,
            **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
-           **({"batch": batch} if batch else {})}
+           **({"batch": batch} if batch else {}), **({"resit": resit} if resit else {})}
     return _ranged(await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON))
 
 
@@ -1050,16 +1062,17 @@ def start(db: ArcadeDB, domain: str, fresh: bool = False, kinds: tuple[str, ...]
 
 # ── Every answerer at one sitting: the comparison ─────────────────────────
 
-def _claim(domain: str) -> None:
+def _claim(domain: str, group: set[str]) -> None:
+    """Hold the domain for several sittings in a row (`group`: what holds it — a comparison, a resit)."""
     if domain in _running:
         raise Busy(f"The exam of {domain} is being taken already")
     _running.add(domain)
-    _comparing.add(domain)
+    group.add(domain)
 
 
-def _release(domain: str) -> None:
+def _release(domain: str, group: set[str]) -> None:
     _running.discard(domain)
-    _comparing.discard(domain)
+    group.discard(domain)
 
 
 def comparing(domain: str) -> bool:
@@ -1072,34 +1085,41 @@ async def sit_all(db: ArcadeDB, domain: str, kind: str = "exam") -> dict:
     One that can't sit (no report written since the set, the web search down) is recorded with why and the others go
     on; if the graph can't, there is nothing to compare with and no other sits. The domain is held throughout: no other
     sitting (a learning cycle's) runs in between. Busy while one runs."""
-    _claim(domain)
+    _claim(domain, _comparing)
     try:
         return await _sit_all(db, domain, kind)
     finally:
-        _release(domain)
+        _release(domain, _comparing)
+
+
+def _in_background(domain: str, group: set[str], work: Callable[[], Awaitable[str]], what: str) -> bool:
+    """`work` in the background, the domain held (`group`) until it ends; it returns what to log. False if a sitting of
+    the domain is running."""
+    try:
+        _claim(domain, group)
+    except Busy:
+        return False
+
+    async def run() -> None:
+        try:
+            print(f"[Exam] {domain} {await work()}", flush=True)
+        except Exception as e:
+            print(f"[Exam] {domain} {what} failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            _release(domain, group)
+
+    task = asyncio.get_running_loop().create_task(run())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return True
 
 
 def start_all(db: ArcadeDB, domain: str, kind: str = "exam") -> bool:
     """sit_all in the background (an hour or more with a local model). False if a sitting of the domain is running."""
-    try:
-        _claim(domain)
-    except Busy:
-        return False
-
-    async def sit() -> None:
-        try:
-            c = await _sit_all(db, domain, kind)
-            print(f"[Exam] {domain} {kind} compared: "
-                  + ", ".join(f"{a['answerer']} {a['score']}" for a in c["answerers"]), flush=True)
-        except Exception as e:
-            print(f"[Exam] {domain} {kind} comparison failed: {type(e).__name__}: {e}", flush=True)
-        finally:
-            _release(domain)
-
-    task = asyncio.get_running_loop().create_task(sit())
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
-    return True
+    async def work() -> str:
+        c = await _sit_all(db, domain, kind)
+        return f"{kind} compared: " + ", ".join(f"{a['answerer']} {a['score']}" for a in c["answerers"])
+    return _in_background(domain, _comparing, work, f"{kind} comparison")
 
 
 async def _sit_all(db: ArcadeDB, domain: str, kind: str) -> dict:
@@ -1179,6 +1199,14 @@ def _span(r: list[int] | None, signed: bool = False) -> str:
     return " to ".join(format(x, "+d" if signed else "d") for x in r)
 
 
+def _by(c: dict) -> list[str]:
+    """Who wrote the answers and who graded them, as Markdown lines — none when a sitting didn't record it."""
+    if not ((wrote := c.get("answer_model")) and (graded := c.get("grader_model"))):
+        return []
+    return [f"Answers written by `{wrote}`, graded by `{graded}`." if graded != wrote else
+            f"Answers written and graded by `{wrote}`, the same model (LLM_MODEL_GRADER sets another).", ""]
+
+
 def markdown(c: dict | None) -> str:
     """A comparison as Markdown: what `./sovereign compare` prints."""
     if not c:
@@ -1191,9 +1219,7 @@ def markdown(c: dict | None) -> str:
     if c["graph"]:
         out += [f"Version {c['version']} of the set; the graph held {c['graph']['entities']:,} entities and "
                 f"{c['graph']['facts']:,} facts.", ""]
-    if (wrote := c.get("answer_model")) and (graded := c.get("grader_model")):
-        out += [f"Answers written by `{wrote}`, graded by `{graded}`." if graded != wrote else
-                f"Answers written and graded by `{wrote}`, the same model (LLM_MODEL_GRADER sets another).", ""]
+    out += _by(c)
     out += ["| Answerer | Score | 95 % range | Answered | Partial | Open | Conflicts | Not graded | "
             "Characters shown per question |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     out += [f"| {a['answerer']} | {a['score']} | {_span(a.get('score_range'))} | {a['answered']} | {a['partial']} | "
@@ -1219,13 +1245,162 @@ def markdown(c: dict | None) -> str:
     return "\n".join(out) + "\n"
 
 
+# ── The same graph again: the exam's noise floor ───────────────────────────
+
+def resitting(domain: str) -> bool:
+    return domain in _resitting
+
+
+async def resit(db: ArcadeDB, domain: str, kind: str = "exam", times: int = RESITS) -> dict:
+    """The graph sits the set (`kind`) `times` times in a row, every answer and grade written anew, then how far the
+    sittings lie apart (noise): what a score moves by with nothing learned. The domain is held throughout, so no other
+    sitting runs in between. The sittings stay out of the graph's series — they measure the exam, not the graph.
+    Busy while a sitting runs."""
+    _enough(times)
+    _claim(domain, _resitting)
+    try:
+        return await _resit(db, domain, kind, times)
+    finally:
+        _release(domain, _resitting)
+
+
+def start_resit(db: ArcadeDB, domain: str, kind: str = "exam", times: int = RESITS) -> bool:
+    """resit in the background (an hour or more with a local model). False if a sitting of the domain is running."""
+    _enough(times)
+
+    async def work() -> str:
+        n = await _resit(db, domain, kind, times)
+        return f"{kind} sat {len(n['sittings'])} times anew: " + ", ".join(str(s["score"]) for s in n["sittings"])
+    return _in_background(domain, _resitting, work, f"{kind} resit")
+
+
+def _enough(times: int) -> None:
+    if times < 2:
+        raise ExamError("A spread needs two sittings at least")
+
+
+async def _resit(db: ArcadeDB, domain: str, kind: str, times: int) -> dict:
+    record = {"kind": kind, "resit": str(time.time_ns()), "times": times, "started_at": now(), "finished_at": None,
+              "stopped": ""}
+    await _store(db, domain, RESIT, record)
+    try:
+        version = None
+        for n in range(1, times + 1):
+            try:
+                run = await _sit(db, domain, False, kind, GRAPH, resit=record["resit"])
+            except Exception as e:   # the model or the graph out of reach: the sittings so far still tell
+                record["stopped"] = f"sitting {n}: {type(e).__name__}: {e}"[:300]
+                break
+            if version is not None and run["version"] != version:   # the charter changed: another set
+                record["stopped"] = f"sitting {n}: the {kind} was set again (version {run['version']})"
+                break
+            version = run["version"]
+            print(f"[Exam] {domain} {kind} sitting {n} of {times} anew: {run['score']}/100", flush=True)
+    finally:   # ended, if not as planned: "interrupted" is only for a KG that stopped during it
+        record["finished_at"] = now()
+        await _store(db, domain, RESIT, record)
+    return await noise(db, domain)
+
+
+def _apart(runs: list[dict]) -> dict:
+    """How far sittings of one set lie apart with nothing kept between them: their scores, the spread (highest minus
+    lowest) and standard deviation — and, of the questions graded at every sitting, those that kept their points
+    (`steady`) and those that moved: by the grader alone (`regraded`: the same answer to the letter, other points), by
+    the answer (`rewritten`: other words from the same facts) or by the graph (`shown_apart`: other facts shown — it
+    changed in between, not the exam). `same_answers`: answers the same to the letter each time; `ungraded`: questions
+    not graded at one sitting or more; `graph_moved`: the graph's size changed between sittings. Fewer than two
+    sittings: no spread (None)."""
+    scores = [r["score"] for r in runs]
+    counts = ("spread", "sd", "questions", "steady", "regraded", "rewritten", "shown_apart", "same_answers", "ungraded")
+    if len(runs) < 2:
+        return {"scores": scores, **dict.fromkeys(counts), "graph_moved": False}
+    asked: dict[str, list[dict]] = {}
+    for r in runs:
+        for x in r.get("items") or []:
+            asked.setdefault(x["id"], []).append(x)
+    graded = [xs for xs in asked.values() if len(xs) == len(runs) and all(x.get("evidence") for x in xs)]
+
+    def alike(xs: list[dict], key: str) -> bool:
+        return len({x[key] for x in xs}) == 1
+
+    moved = [xs for xs in graded if not alike(xs, "points")]
+    regraded = sum(alike(xs, "answer") for xs in moved)
+    rewritten = sum(not alike(xs, "answer") and alike(xs, "evidence") for xs in moved)
+    return {"scores": scores, "spread": max(scores) - min(scores), "sd": round(statistics.stdev(scores), 1),
+            "questions": len(asked), "steady": len(graded) - len(moved), "regraded": regraded, "rewritten": rewritten,
+            "shown_apart": len(moved) - regraded - rewritten, "same_answers": sum(alike(xs, "answer") for xs in graded),
+            "ungraded": len(asked) - len(graded),
+            "graph_moved": len({json.dumps(r.get("graph"), sort_keys=True) for r in runs}) > 1}
+
+
+async def noise(db: ArcadeDB, domain: str) -> dict | None:
+    """The latest resit, None before the first: {kind, resit, times, started_at, finished_at, stopped: why it ended
+    early, running, interrupted (the KG restarted during it), version, answer_model, grader_model, sittings: [{score,
+    score_range, answered, partial, open, conflicts, total, graph, seconds}] in the order they sat} and how far they
+    lie apart (_apart). Only sittings of the first one's version: a resit stops at another."""
+    doc = await _setting(db, domain, RESIT)
+    if not doc:
+        return None
+    record = doc["value"]
+    runs = await kgdb.find_docs(db, domain, "ExamRun", RUN_JSON, "`resit` = :p_resit", order="n ASC", limit=50,
+                                p_resit=record["resit"])
+    runs = [r for r in runs if r["version"] == runs[0]["version"]]
+    first = runs[0] if runs else {}
+    return {**record, "running": resitting(domain) and not record.get("finished_at"),
+            "interrupted": not record.get("finished_at") and not resitting(domain),
+            "version": first.get("version"), **{k: first.get(k) for k in MODELS},
+            "sittings": [{**{k: r.get(k) for k in ("score", "answered", "partial", "open", "conflicts", "total", "graph",
+                                                  "seconds")},
+                          "score_range": score_range(r.get("items") or [])} for r in runs],
+            **_apart(runs)}
+
+
+def noise_markdown(n: dict | None) -> str:
+    """A resit as Markdown: what `./sovereign resit` prints."""
+    if not n:
+        return "No resit yet: ./sovereign resit <domain> has the graph sit the exam again and again.\n"
+    sat = len(n["sittings"])
+    of = "" if sat == n["times"] else f" of {n['times']} asked for"
+    out = [f"## The {n['kind']}, sat {sat} times{of} anew by the same graph (started {n['started_at'][:16]})", ""]
+    if n["running"]:
+        out += ["Still running: these have sat so far.", ""]
+    if n["interrupted"]:
+        out += ["Interrupted (the KG stopped during it): these sat before it did.", ""]
+    if n["stopped"]:
+        out += [f"Stopped early, at {n['stopped']}", ""]
+    if n["version"] is not None:
+        out += [f"Version {n['version']} of the set. Every answer and grade written anew: nothing kept from a sitting "
+                "before.", ""]
+    out += _by(n)
+    out += ["| Sitting | Score | 95 % range | Answered | Partial | Open | Facts in the graph |",
+            "|---:|---:|---:|---:|---:|---:|---:|"]
+    out += [f"| {k} | {s['score']} | {_span(s['score_range'])} | {s['answered']} | {s['partial']} | {s['open']} | "
+            f"{s['graph']['facts']:,} |" for k, s in enumerate(n["sittings"], start=1)]
+    if n["spread"] is None:
+        return "\n".join(out + ["", "Fewer than two sittings: no spread to tell."]) + "\n"
+    out += ["", f"With nothing learned in between, the score moved by {n['spread']} points (highest minus lowest; "
+                f"standard deviation {n['sd']}). A change between two sittings no larger than this is within the "
+                "exam's own noise.",
+            "", f"Of {n['questions']} questions, {n['steady']} kept their points at every sitting. Of those that moved: "
+                f"{n['regraded']} graded otherwise on the same answer (the grader alone), {n['rewritten']} answered "
+                f"otherwise from the same facts, {n['shown_apart']} shown other facts. {n['same_answers']} answers came "
+                "out the same to the letter each time."]
+    if n["ungraded"]:
+        out += ["", f"{n['ungraded']} not graded at one sitting or more, and left out of the counts above."]
+    if n["graph_moved"]:
+        out += ["", "The graph changed between sittings (research ingested meanwhile): part of the spread may be what "
+                    "it learned."]
+    return "\n".join(out) + "\n"
+
+
 # ── Reading the results ────────────────────────────────────────────────────
 
 async def _sittings(db: ArcadeDB, domain: str, kind: str, by: str, json_fields: tuple[str, ...],
                     limit: int) -> list[dict]:
-    """One answerer's sittings of one set, newest first. The exam's sittings predate `kind`, the graph's `answerer`."""
+    """One answerer's sittings of one set, newest first — its series: never a resit's. The exam's sittings predate
+    `kind`, the graph's `answerer`."""
     where = ("kind = 'practice'" if kind == "practice" else "kind IS NULL") + \
-            (" AND answerer IS NULL" if by == GRAPH.name else " AND answerer = :answerer")
+            (" AND answerer IS NULL" if by == GRAPH.name else " AND answerer = :answerer") + " AND `resit` IS NULL"
     return await kgdb.find_docs(db, domain, "ExamRun", json_fields, where, order="n DESC", limit=limit, answerer=by)
 
 

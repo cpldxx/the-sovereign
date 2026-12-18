@@ -21,7 +21,10 @@
 #   ./sovereign compare <domain> [practice]
 #                                          every answerer sits the exam at one sitting (the graph, the model alone,
 #                                          plain RAG, live search, one-shot reports); prints the comparison
-#   ./sovereign hooks                      install the git hooks (no secrets / data / co-author lines in commits)
+#   ./sovereign resit <domain> [practice] [times]
+#                                          the graph sits the exam again and again (3 times), every answer and grade
+#                                          written anew; prints how far the score moves with nothing learned
+#   ./sovereign hooks                     install the git hooks (no secrets / data / co-author lines in commits)
 #
 # Logs: .logs/<service>.log · PIDs: .run/<service>.pid
 set -euo pipefail
@@ -328,6 +331,18 @@ case "${1:-}" in
       printf "."; sleep 30
     done
     echo; curl -fsS "${auth[@]}" "$at?format=markdown" ;;
+  resit)
+    usage="usage: ./sovereign resit <domain> [exam|practice] [times: 2-5]"
+    domain="${2:?$usage}"; kind="${3:-exam}"; times="${4:-3}"
+    [[ "$kind" == exam || "$kind" == practice ]] && [[ "$times" =~ ^[2-5]$ ]] || { echo "$usage"; exit 1; }
+    kg_api; auth=(-H "Authorization: Bearer $KG_TOKEN"); at="$KG_URL/domains/$domain/exam/resit"
+    curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" -d "{\"kind\": \"$kind\", \"times\": $times}" "$at" \
+      | python3 -c "import json,sys; b=json.load(sys.stdin); 'started' in b or sys.exit(f'not started: {b}')"
+    echo "the graph sits the $kind of $domain $times times, every answer and grade written anew (minutes each)"
+    while curl -fsS "${auth[@]}" "$at" | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin)['running'] else 1)"; do
+      printf "."; sleep 30
+    done
+    echo; curl -fsS "${auth[@]}" "$at?format=markdown" ;;
   hooks)
     git -C "$ROOT" config core.hooksPath scripts/git-hooks && echo "git hooks installed (scripts/git-hooks)" ;;
   autostart)
@@ -360,5 +375,5 @@ EOF
   init) init_env "${2:-}" ;;
   up) up "${@:2}" ;;
   down) (cd "$ROOT" && docker compose --profile app --profile ollama --profile observability stop) ;;
-  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
