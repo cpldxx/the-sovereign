@@ -123,7 +123,9 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   in a row, every answer and grade written anew, and the spread between the scores is what a score moves by with
   nothing learned. Each question that moved is put down to the grader (the same answer, other points), the answer
   (other words from the same facts) or the graph (other facts shown: research ingested meanwhile, said so). These
-  sittings stay out of the graph's scores.
+  sittings stay out of the graph's scores. The app (and the Head) read each change in the score against that spread:
+  a change no larger than what the same set, graded by the same grader, moved by with nothing learned is called noise,
+  not learning; until a resit has measured it, the app offers one.
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
   write and grade it, and `LLM_MODEL_GRADER` has a model of another family grade the answers, since a judge tends to
   prefer its own. Each sitting records the model that wrote its answers and the one that graded them; a new grader

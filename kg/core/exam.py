@@ -1335,9 +1335,9 @@ def _apart(runs: list[dict]) -> dict:
 
 async def noise(db: ArcadeDB, domain: str) -> dict | None:
     """The latest resit, None before the first: {kind, resit, times, started_at, finished_at, stopped: why it ended
-    early, running, interrupted (the KG restarted during it), version, answer_model, grader_model, sittings: [{score,
-    score_range, answered, partial, open, conflicts, total, graph, seconds}] in the order they sat} and how far they
-    lie apart (_apart). Only sittings of the first one's version: a resit stops at another."""
+    early, running, interrupted (the KG restarted during it), version, grader, answer_model, grader_model,
+    sittings: [{score, score_range, answered, partial, open, conflicts, total, graph, seconds}] in the order they sat}
+    and how far they lie apart (_apart). Only sittings of the first one's version: a resit stops at another."""
     doc = await _setting(db, domain, RESIT)
     if not doc:
         return None
@@ -1348,7 +1348,7 @@ async def noise(db: ArcadeDB, domain: str) -> dict | None:
     first = runs[0] if runs else {}
     return {**record, "running": resitting(domain) and not record.get("finished_at"),
             "interrupted": not record.get("finished_at") and not resitting(domain),
-            "version": first.get("version"), **{k: first.get(k) for k in MODELS},
+            "version": first.get("version"), **{k: first.get(k) for k in ("grader", *MODELS)},
             "sittings": [{**{k: r.get(k) for k in ("score", "answered", "partial", "open", "conflicts", "total", "graph",
                                                   "seconds")},
                           "score_range": score_range(r.get("items") or [])} for r in runs],
@@ -1391,6 +1391,30 @@ def noise_markdown(n: dict | None) -> str:
         out += ["", "The graph changed between sittings (research ingested meanwhile): part of the spread may be what "
                     "it learned."]
     return "\n".join(out) + "\n"
+
+
+def floor(n: dict | None, run: dict | None, kind: str = "exam") -> dict | None:
+    """What a score of `run`'s series moves by with nothing learned, from the latest resit (`n`, noise): {spread, sd,
+    sittings, measured_at, graph_moved, version, grader}. None unless that resit sat the same set (`kind`, version)
+    under the same grader — another grader moves the score by itself — with two sittings at least, and has ended:
+    while it runs, its spread may still grow."""
+    if not (n and run and n["kind"] == kind and n["spread"] is not None and not n["running"] and _comparable(n, run)):
+        return None
+    return {"spread": n["spread"], "sd": n["sd"], "sittings": len(n["sittings"]), "graph_moved": n["graph_moved"],
+            "measured_at": n["finished_at"] or n["started_at"], "version": n["version"], "grader": n["grader"]}
+
+
+def read_against(runs: list[dict], f: dict | None) -> list[dict]:
+    """Sittings (history, oldest first), each with its `change`: the points it moved since the sitting before it, if
+    that one is of the same series (else None) — and whether the change is `within_noise`: no larger than the floor's
+    spread (`f`), so nothing it tells was learned. None where the floor doesn't hold: none measured, or of another set
+    or grader."""
+    out = []
+    for i, r in enumerate(runs):
+        change = r["score"] - runs[i - 1]["score"] if i and _comparable(runs[i - 1], r) else None
+        within = abs(change) <= f["spread"] if change is not None and f and _comparable(f, r) else None
+        out.append({**r, "change": change, "within_noise": within})
+    return out
 
 
 # ── Reading the results ────────────────────────────────────────────────────
@@ -1447,7 +1471,9 @@ def _open(items: list[dict], n: int) -> list[str]:
 
 async def results(db: ArcadeDB, domain: str) -> dict | None:
     """The exam as an agent may read it (the Head's exam_results), None before the first sitting: the score with its
-    95 % range and the one this version began with, the counts, each core question's state — and nothing of the exam's
+    95 % range and the one this version began with — whether the change between them is within the exam's own noise
+    (`noise_floor`: what the score moved by with nothing learned, at the latest resit; None before one) — the counts,
+    each core question's state — and nothing of the exam's
     own: none of its questions, no reference answer. The Head assigns research and stores findings: shown the exam's
     open questions it could research them, and shown what their sources say it could store the answers — the exam
     would steer what is learned. Where research should go (`open_questions`) and what the graph contradicts (`contradicted`, without what
@@ -1457,9 +1483,13 @@ async def results(db: ArcadeDB, domain: str) -> dict | None:
         return None
     same = [r for r in runs if _comparable(r, run)]
     sat = await _practised(db, domain)
+    f = floor(await noise(db, domain), run)
+    first = same[0]["score"] if same else None
     return {"score": run["score"], "score_range": score_range(run.get("items") or []), "taken_at": run["created_at"],
-            "first_score": same[0]["score"] if same else None,
-            "sittings": len(same), "answered": run["answered"], "partial": run["partial"], "open": run["open"],
+            "first_score": first, "sittings": len(same),
+            "noise_floor": {k: f[k] for k in ("spread", "sittings", "measured_at")} if f else None,
+            "change_within_noise": abs(run["score"] - first) <= f["spread"] if f and len(same) > 1 else None,
+            "answered": run["answered"], "partial": run["partial"], "open": run["open"],
             "conflicts": run.get("conflicts") or 0,
             "cores": [{k: c[k] for k in ("question", "score", "status")} for c in run["cores"]],
             "open_questions": _open(sat, 10),

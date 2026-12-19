@@ -22,11 +22,16 @@ class Sit(BaseModel):
 @router.get("/domains/{domain_name}/exam")
 async def api_exam(domain_name: str, req: Request):
     """The exam (its questions, version), the latest sitting with every answer, the history of scores (oldest first),
-    whether a sitting is running — and the practice set, the same way."""
+    each with its change since the sitting before and whether that is within the exam's own noise (`noise_floor`: what
+    the latest sitting's score moves by with nothing learned, from the latest resit; null before one), whether a
+    sitting (`running`) or a resit (`resitting`) is running — and the practice set, the same way."""
     auth.require(domain_name)
     db = req.app.state.db
-    return {"exam": await exam.current(db, domain_name), "latest": await exam.latest(db, domain_name),
-            "history": await exam.history(db, domain_name), "running": exam.running(domain_name),
+    latest = await exam.latest(db, domain_name)
+    floor = exam.floor(await exam.noise(db, domain_name), latest)
+    return {"exam": await exam.current(db, domain_name), "latest": latest,
+            "history": exam.read_against(await exam.history(db, domain_name), floor), "noise_floor": floor,
+            "running": exam.running(domain_name), "resitting": exam.resitting(domain_name),
             "practice": {"set": await exam.current(db, domain_name, "practice"),
                          "latest": await exam.latest(db, domain_name, "practice"),
                          "history": await exam.history(db, domain_name, kind="practice")}}

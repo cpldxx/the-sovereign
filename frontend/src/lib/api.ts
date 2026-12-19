@@ -207,6 +207,20 @@ export interface ExamSitting {
   grader?: string;                 // who graded it: another grader moves the score with nothing learned
   answer_model?: string | null;    // the model that wrote its answers, and the one that graded them
   grader_model?: string | null;
+  /** In the history: the points it moved since the sitting before it in the same series (null for a series' first),
+   * and whether that is no more than the score moves by itself (null: no noise floor measured for its series). */
+  change?: number | null;
+  within_noise?: boolean | null;
+}
+
+/** What the score moves by with nothing learned: the graph sat the same exam again and again, every answer and grade
+ * written anew (POST /exam/resit). Only for the series it was measured on: the same set, the same grader. */
+export interface ExamNoiseFloor {
+  spread: number;          // highest minus lowest score of those sittings
+  sd: number;
+  sittings: number;
+  measured_at: string;
+  graph_moved: boolean;    // research ingested meanwhile: part of the spread may be learning
 }
 
 export interface ExamRun extends ExamSitting {
@@ -221,7 +235,9 @@ export interface ExamState {
           questions: { id: string; core: number; tier?: string; question: string; answer?: string; source?: { url: string; title: string } }[] } | null;
   latest: ExamRun | null;
   history: ExamSitting[];   // oldest first
-  running: boolean;
+  noise_floor?: ExamNoiseFloor | null;
+  running: boolean;         // a sitting, or a resit, is running
+  resitting?: boolean;
 }
 
 /** The living review of one core question (kg/core/synthesis.py): every point rests on the graph facts it cites. */
@@ -792,6 +808,11 @@ export const kg = {
 
   takeExam: (id: string, fresh = false) =>
     request<{ started?: boolean; busy?: boolean; skipped?: string }>(KG_API, `${d(id)}/exam`, json({ wait: false, fresh })),
+
+  /** Sit the exam again and again (`times`), every answer and grade written anew, in the background (an hour or more
+   * with a local model): how far the score moves with nothing learned. Kept out of the score's series. */
+  resitExam: (id: string, times = 3) =>
+    request<{ started?: boolean; busy?: boolean; skipped?: string }>(KG_API, `${d(id)}/exam/resit`, json({ wait: false, times })),
 
   saveCharter: (id: string, changes: Partial<Charter>) =>
     request<CharterState>(KG_API, `${d(id)}/charter`, { method: 'PUT', body: JSON.stringify(changes) }),

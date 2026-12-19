@@ -97,7 +97,7 @@ running the lab, labeling, or a decision.
     reported (the grading noise floor)
     - [x] The graph sits the exam N times anew, kept out of its scores; the spread and what moved each question, in
       the API and `./sovereign resit` (2026-12-18)
-    - [ ] Shown in the app beside the score, and a change between sittings read against it
+    - [x] Shown in the app beside the score, and a change between sittings read against it (2026-12-19)
     - [ ] *(owner)* Run it on a real domain; the spread goes under Measured
   - [ ] More questions per core question, within the time a sitting may take
 - [ ] Questions carry dates; false-premise and unanswerable questions

@@ -4,6 +4,7 @@ import { kg, type ExamCore, type ExamItem, type ExamSitting, type ExamState } fr
 
 const day = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const when = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const signed = (n: number) => `${n >= 0 ? '+' : ''}${n}`;
 
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
@@ -198,6 +199,22 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
     }
   }
 
+  async function resit() {
+    if (!confirm('Sit the exam 3 more times, every answer and grade written anew, to measure how far its score moves with '
+      + 'nothing learned? An hour or more with a local model; these sittings stay out of the score.')) return;
+    setStarting(true);
+    try {
+      const r = await kg.resitExam(domain);
+      if (r.skipped) setError(`Not sat: ${r.skipped}`);
+      if (r.busy) setError('A sitting is running: try again when it ends.');
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setStarting(false);
+    }
+  }
+
   async function remove(qid: string) {
     try {
       await kg.removeExamQuestion(domain, qid);
@@ -215,6 +232,7 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
   const first = current[0];
   const delta = run && first && current.length > 1 ? run.score - first.score : null;
   const older = run ? state.history.filter(h => h.version !== run.version) : [];
+  const noise = state.noise_floor;   // measured on this series (the same set and grader), else none
 
   return (
     <div className="h-full space-y-5 overflow-y-auto p-4 text-[12px]">
@@ -250,11 +268,12 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
                 </span>
               )}
               {delta !== null && (
-                <span className="pb-1.5 text-dim">{delta >= 0 ? '+' : ''}{delta} since {day(first.created_at)}</span>
+                <span className="pb-1.5 text-dim">{signed(delta)} since {day(first.created_at)}</span>
               )}
               <span className="ml-auto pb-1.5">
                 {state.running ? (
-                  <span className="flex items-center gap-1.5 text-[11px] text-faint"><Loader2 size={12} className="animate-spin" /> sitting now…</span>
+                  <span className="flex items-center gap-1.5 text-[11px] text-faint"><Loader2 size={12} className="animate-spin" />
+                    {state.resitting ? ' sitting again to measure its noise…' : ' sitting now…'}</span>
                 ) : editable && (
                   <button onClick={() => void take()} disabled={starting} className="flex items-center gap-1.5 rounded-md border border-line-2 px-2.5 py-1 text-[11px] text-dim hover:text-ink disabled:opacity-50">
                     {starting ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />} Take it now
@@ -267,6 +286,21 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
               {!!run.conflicts && <> · {run.conflicts} contradict{run.conflicts === 1 ? 's' : ''} the source</>}
               <span className="text-faint"> — {when(run.created_at)}, from {run.graph.entities.toLocaleString()} entities and {run.graph.facts.toLocaleString()} facts</span>
             </p>
+            {noise ? (
+              <p className="text-[10.5px] leading-snug text-faint">
+                With nothing learned, the score moved by up to {noise.spread} point{noise.spread === 1 ? '' : 's'} ({noise.sittings} sittings
+                anew, {day(noise.measured_at)})
+                {delta !== null && first && (
+                  <>: the <span className="text-dim">{signed(delta)}</span> since {day(first.created_at)} is{' '}
+                    <span className="text-dim">{Math.abs(delta) <= noise.spread ? 'within that: not yet a sign of learning' : 'more than that'}</span></>
+                )}.
+                {noise.graph_moved && ' The graph grew while it sat, so part of that spread may be learning.'}
+              </p>
+            ) : editable && !state.running && (
+              <button onClick={() => void resit()} disabled={starting} className="text-[10.5px] text-faint underline hover:text-ink disabled:opacity-50">
+                How far does the score move by itself? Sit it 3 times anew
+              </button>
+            )}
           </section>
 
           <section className="space-y-1.5">
@@ -283,13 +317,17 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
             {table && (
               <table className="w-full text-left text-[11px]" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 <thead className="text-faint">
-                  <tr><th className="py-1 font-normal">Sitting</th><th className="font-normal">Score</th><th className="font-normal">Answered</th><th className="font-normal">Open</th><th className="font-normal">Facts</th></tr>
+                  <tr><th className="py-1 font-normal">Sitting</th><th className="font-normal">Score</th><th className="font-normal">Change</th><th className="font-normal">Answered</th><th className="font-normal">Open</th><th className="font-normal">Facts</th></tr>
                 </thead>
                 <tbody className="text-dim">
                   {[...state.history].reverse().map(h => (
                     <tr key={h.uid} className="border-t border-line">
                       <td className="py-1">{when(h.created_at)}{h.version !== run.version && <span className="text-faint"> (exam {h.version})</span>}</td>
                       <td className="text-ink">{h.score}{h.score_range && <span className="text-faint"> ({h.score_range[0]}–{h.score_range[1]})</span>}</td>
+                      <td title={h.within_noise == null ? undefined : h.within_noise
+                        ? 'No more than the score moves by itself: noise, not learning' : 'More than the score moves by itself'}>
+                        {h.change != null && signed(h.change)}{h.within_noise && <span className="text-faint"> noise</span>}
+                      </td>
                       <td>{h.answered}/{h.total}</td>
                       <td>{h.open}</td>
                       <td>{h.graph.facts.toLocaleString()}</td>

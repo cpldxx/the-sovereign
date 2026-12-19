@@ -242,11 +242,25 @@ async def test_the_head_reads_the_exams_score_but_never_its_questions_or_their_a
 
     async def current(db, d, kind="exam"):
         return {"version": 4}
+    resit = {"value": None}
+
+    async def noise(db, d):
+        return resit["value"]
     monkeypatch.setattr(exam, "latest", latest)
     monkeypatch.setattr(exam, "history", history)
     monkeypatch.setattr(exam, "current", current)
+    monkeypatch.setattr(exam, "noise", noise)
     seen = await exam.results(None, "d")
     assert (seen["score"], seen["first_score"], seen["sittings"], seen["conflicts"]) == (25, 10, 2, 1)
+    assert seen["noise_floor"] is None and seen["change_within_noise"] is None   # no resit yet: nothing to read it by
+    resit["value"] = {"kind": "exam", "version": 2, "grader": exam._graded_by(exam.MODEL), "spread": 20, "sd": 10.0,
+                      "running": False, "graph_moved": False, "sittings": [{}, {}, {}],
+                      "started_at": "2026-12-02T08:00:00Z", "finished_at": "2026-12-02T09:00:00Z"}
+    seen = await exam.results(None, "d")
+    assert seen["noise_floor"] == {"spread": 20, "sittings": 3, "measured_at": "2026-12-02T09:00:00Z"}
+    assert seen["change_within_noise"] is True             # 10 → 25 is no more than the score moves by itself
+    resit["value"]["spread"] = 6
+    assert (await exam.results(None, "d"))["change_within_noise"] is False
     assert seen["score_range"] == exam.score_range(runs["exam"]["items"])   # how far two questions let it move
     assert seen["score_range"][0] <= 25 <= seen["score_range"][1]
     assert seen["cores"] == [{"question": "Which drugs?", "score": 25, "status": "partial"}]   # the charter's own
@@ -883,6 +897,9 @@ async def test_the_graph_sits_again_with_nothing_kept_and_the_spread_tells_what_
     assert "| 2 | 67 |" in md and "the score moved by 33 points" in md and "standard deviation 19.1" in md
     assert "1 graded otherwise on the same answer (the grader alone), 1 answered otherwise from the same facts" in md
     assert "2 answers came out the same to the letter" in md and "graph changed" not in md
+    # What a change in the graph's series is read against: the same set, sat by the same grader.
+    f = exam.floor(n, await exam.latest(None, "d"))
+    assert (f["spread"], f["sittings"], f["version"], f["grader"]) == (33, 3, 1, exam.GRADER)
     # The graph's series is as it was: one sitting, which its next sitting keeps the verdicts of.
     assert [h["uid"] for h in await exam.history(None, "d")] == [before["uid"]]
     assert (await exam.latest(None, "d"))["uid"] == before["uid"] and "(was" not in await exam.line(None, "d")
@@ -925,6 +942,34 @@ async def test_a_resit_tells_when_the_graph_changed_between_sittings_and_stops_a
     assert "sat 2 times of 3 asked for anew" in md and "sat 3 times anew" in exam.noise_markdown(
         {**n, "sittings": n["sittings"] + n["sittings"][:1]})
     assert "| 2 | 75 | " in md and md.count("\n| ") == 3   # the header and two sittings: none of version 2
+
+
+def test_a_change_between_sittings_is_read_against_what_the_score_moves_by_itself():
+    """A resit measures how far the score moves with nothing learned: a change between two sittings of the same set
+    and grader no larger than that is within the exam's own noise, a larger one is not. Another set or grader, a resit
+    still running, of the practice set or with one sitting: nothing to read a change against, though it is told."""
+    g = exam.GRADER
+    n = {"kind": "exam", "version": 2, "grader": g, "spread": 5, "sd": 2.9, "running": False, "graph_moved": True,
+         "sittings": [{}, {}, {}], "started_at": "2026-12-10T08:00:00Z", "finished_at": "2026-12-10T09:30:00Z"}
+    runs = [{"version": 1, "grader": g, "score": 30}, {"version": 2, "grader": g, "score": 40},
+            {"version": 2, "grader": g, "score": 45}, {"version": 2, "grader": g, "score": 38},
+            {"version": 2, "grader": "another", "score": 50}]
+    f = exam.floor(n, runs[3])
+    assert f == {"spread": 5, "sd": 2.9, "sittings": 3, "graph_moved": True, "measured_at": "2026-12-10T09:30:00Z",
+                 "version": 2, "grader": g}
+    read = exam.read_against(runs, f)
+    assert [(r["change"], r["within_noise"]) for r in read] == [
+        (None, None), (None, None), (5, True), (-7, False), (None, None)]   # a new set, then a new grader: no change
+    assert read[2]["score"] == 45 and "change" not in runs[2]                # the sittings themselves untouched
+    assert [r["within_noise"] for r in exam.read_against(runs, None)] == [None] * 5
+    assert [r["change"] for r in exam.read_against(runs, None)] == [None, None, 5, -7, None]
+    assert exam.floor(n, runs[0]) is None and exam.floor(n, runs[4]) is None   # another set, another grader
+    assert exam.floor({**n, "running": True}, runs[3]) is None                  # its spread may still grow
+    assert exam.floor({**n, "spread": None}, runs[3]) is None                   # one sitting: no spread
+    assert exam.floor({**n, "kind": "practice"}, runs[3]) is None
+    assert exam.floor({**n, "kind": "practice"}, runs[3], "practice") == f
+    assert exam.floor(None, runs[3]) is None and exam.floor(n, None) is None
+    assert exam.floor({**n, "finished_at": None}, runs[3])["measured_at"] == "2026-12-10T08:00:00Z"   # interrupted
 
 
 async def test_a_resit_holds_the_domain_until_every_sitting_is_done(again, sittings):
