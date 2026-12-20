@@ -7,7 +7,9 @@
            reference answer and the statement it makes. Round trip: the Validator checks each statement against the
            page, and a question the page doesn't state is dropped (Alberti et al. 2019; premise verification against
            retrieved evidence, EMNLP 2025). Kept until the charter's questions or depth change, new ones are asked
-           for, or the user removes one — a new exam (its version) starts a new series
+           for, or the user removes one — a new exam (its version) starts a new series. More pages per core
+           question (EXAM_PAGES, EXAM_PRACTICE_PAGES) are more questions and a narrower range; a new set gets no more
+           than a sitting has time for (EXAM_SITTING_MINUTES), at the pace this domain's sittings were measured at
     hold   the exam's sources are held out: research skips them (they count as read), so the graph has to learn the
            answers elsewhere — a test set never trained on. And they are new to the graph when set: no page it has
            read, nor a copy of one under another address (core/near.py). Nor does research read a copy of one later:
@@ -87,7 +89,32 @@ FACTS_SHOWN = 15      # facts the examiner sees per question (closest first, the
 PAGES_TRIED = 2       # pages read per core question until one yields questions
 # Pages a core question's questions come from. The exam had 11 questions from one page each (2026-10-30): one question
 # moved the score by 4.5, and 41 → 55 was three questions — three pages make a point of it about 1.5.
-PAGES = {"exam": 3, "practice": 2}
+# More pages are more questions per core question: a narrower range around the score, a longer sitting. EXAM_PAGES and
+# EXAM_PRACTICE_PAGES set them (1 to MAX_PAGES) for the next set — the current one stays as it was set.
+MAX_PAGES = 6
+
+
+def _pages(name: str, default: int) -> int:
+    try:
+        return max(1, min(MAX_PAGES, int(os.getenv(name) or default)))
+    except ValueError:
+        return default
+
+
+def _minutes(name: str) -> float:
+    try:
+        minutes = float(os.getenv(name) or 0)
+    except ValueError:
+        return 0.0
+    return minutes if math.isfinite(minutes) and minutes > 0 else 0.0
+
+
+PAGES = {"exam": _pages("EXAM_PAGES", 3), "practice": _pages("EXAM_PRACTICE_PAGES", 2)}
+# The minutes a sitting may take (EXAM_SITTING_MINUTES; 0: no limit). A new set gets no more pages per core question
+# than fit it, at the pace this domain's sittings were measured at (pace) — never at a guessed one.
+SITTING_MINUTES = _minutes("EXAM_SITTING_MINUTES")
+PICKS = 6             # search results picked per core question, at least
+PACED = 3             # questions a sitting must have asked the model anew for its pace to count
 SOURCE_CHARS = 9000   # of a page the examiner reads
 MIN_PAGE = 800        # characters a page needs to be worth reading
 TRUSTED = 0.5         # the Validator's reliability a kept question needs
@@ -140,7 +167,7 @@ class Plan(BaseModel):
 
 
 class Pick(BaseModel):
-    picks: list[int] = Field(description="The numbers of the most authoritative results, best first (at most 6)")
+    picks: list[int] = Field(description="The numbers of the most authoritative results, best first")
 
 
 class Written(BaseModel):
@@ -706,10 +733,13 @@ async def _core_questions(domain: str, core: str, goal: str, results: list[dict]
     The sketch of each page questions came from goes into `sketches` ({url: sketch})."""
     mine: list[dict] = []
     if results:
+        picks = max(PICKS, pages + PAGES_TRIED)   # a spare for every page that may not be readable
+        results = results[:2 * picks]
         listing = "\n".join(f"[{k + 1}] {r['title']}{'' if r['tier'] == 'paper' else ' [' + r['tier'] + ']'} — {r['url']}"
-                            f"\n    {r.get('snippet', '')[:200]}" for k, r in enumerate(results[:12]))
-        pick = await _ask(Pick, PICK, f"QUESTION: {core}\n\nRESULTS:\n{listing}", decisive=True)
-        order = [results[k - 1] for k in dict.fromkeys(pick.picks) if 1 <= k <= min(len(results), 12)]
+                            f"\n    {r.get('snippet', '')[:200]}" for k, r in enumerate(results))
+        pick = await _ask(Pick, PICK, f"QUESTION: {core}\n\nRESULTS:\n{listing}\n\nPick {picks} at most.",
+                          decisive=True)
+        order = [results[k - 1] for k in dict.fromkeys(pick.picks) if 1 <= k <= len(results)]
         tried = kept = 0
         left = pages + PAGES_TRIED   # pages looked at, besides copies of pages the graph has read
         for r in order:
@@ -824,15 +854,41 @@ async def ensure(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "ex
     if exam and exam.get("basis") == _basis(c) and exam.get("grounded") == GROUNDED and not fresh:
         await _sketch_sources(db, domain)
         return exam
-    questions, unsourced, sketches = await _set(db, domain, c, await current(db, domain, _other(kind)), PAGES[kind],
+    paced = await pace(db, domain) if SITTING_MINUTES else None
+    pages = fit(PAGES[kind], len(c["questions"]), paced, SITTING_MINUTES)
+    questions, unsourced, sketches = await _set(db, domain, c, await current(db, domain, _other(kind)), pages,
                                               _other(kind))
     if not questions:
         raise ExamError("No authoritative source could be read for any core question — is the research service up?")
     exam = await _save(db, domain, {"version": (exam or {}).get("version", 0) + 1, "basis": _basis(c),
                                     "grounded": GROUNDED, "created_at": now(), "cores": list(c["questions"]),
-                                    "unsourced": unsourced, "questions": questions}, kind)
+                                    "unsourced": unsourced, "questions": questions, "pages": pages,
+                                    **({"paced": {"minutes": SITTING_MINUTES, "seconds_per_question": paced,
+                                                  "pages_wanted": PAGES[kind]}} if SITTING_MINUTES else {})}, kind)
     await _sketch_sources(db, domain, sketches)
     return exam
+
+
+def fit(pages: int, cores: int, seconds: float | None, minutes: float) -> int:
+    """The pages per core question a new set is written from: `pages`, or fewer — one at least — when a sitting of
+    its questions (three per page and core question), each asked anew, would take longer than `minutes` at `seconds`
+    a question.
+    Without a limit (0) or a measured pace (None), `pages`: a pace is measured, never guessed."""
+    if not minutes or not seconds or not cores:
+        return pages
+    return max(1, min(pages, int(minutes * 60 // (seconds * cores * len(TIERS)))))
+
+
+async def pace(db: ArcadeDB, domain: str) -> float | None:
+    """The seconds a question takes the graph here when the model is asked for its answer and grade: of its recent
+    sittings, the slowest — the model's speed varies with what else the machine does, and a sitting must fit its time
+    on a slow day too. Only the questions asked anew count (_sit): a kept verdict, a question the graph found nothing
+    for and one that could not be graded take no time to speak of, and a sitting of those — the baseline on an empty
+    graph — would call every sitting short. None until a sitting asked PACED questions (sittings from before
+    2026-12-20 recorded no answering time)."""
+    runs = await kgdb.find_docs(db, domain, "ExamRun", (), "answerer IS NULL AND anew > 0", order="n DESC", limit=20)
+    took = [r["answering"] / r["anew"] for r in runs if (r.get("anew") or 0) >= PACED and r.get("answering")]
+    return round(max(took), 1) if took else None
 
 
 async def remove(db: ArcadeDB, domain: str, qid: str, kind: str = "exam") -> dict:
@@ -990,21 +1046,26 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
     before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
     memo = {} if resit else await _grades(db, domain, kind, who=who)
     items = []
+    answering, anew = 0.0, 0   # the seconds the questions the model was asked took, and their number: the pace
     for i, q in enumerate(exam["questions"]):
         found: list[dict] = []
         evidence = ""
+        kept = False
+        began = time.monotonic()
         try:
             with activity.working(domain, "learning", f"exam {i + 1}/{len(exam['questions'])}"
                                                       + ("" if who.name == GRAPH.name else f" ({who.name})")):
                 found = await who.context(db, domain, q)
                 evidence = _evidence(q, found, who)
                 old = before.get(q["id"])
-                v = (_kept(old, found) if old and old.get("evidence") == evidence
-                     and old.get("grader", GRADER) == GRADER else await _grade(domain, q, found, memo, who))
+                kept = bool(old and old.get("evidence") == evidence and old.get("grader", GRADER) == GRADER)
+                v = _kept(old, found) if kept else await _grade(domain, q, found, memo, who)
         except Exception as e:   # one question that can't be graded scores nothing; the sitting goes on
             print(f"[Exam] {domain}: {q['id']} not graded: {type(e).__name__}: {e}"[:300], flush=True)
             evidence = ""        # graded again next time
             v = Verdict(answer=f"Not graded ({type(e).__name__})")
+        if evidence and not kept and (found or not who.cites):   # answered and graded anew, not kept or skipped
+            answering, anew = answering + time.monotonic() - began, anew + 1
         cited = [found[n - 1] for n in v.facts]
         if not evidence and i + 1 >= 3 and all(not x["evidence"] for x in items):
             # Nothing graded so far: the model (or the graph) is out of reach, and a sitting of zeros would stand
@@ -1033,6 +1094,7 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
            "total": len(items), "items": items, "cores": cores,
            "graph": {"entities": stats["entity_count"], "facts": stats["fact_count"]},
            "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
+           "answering": round(answering, 1), "anew": anew,
            "grader": GRADER, **MODELS,
            **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
            **({"batch": batch} if batch else {}), **({"resit": resit} if resit else {})}

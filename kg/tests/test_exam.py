@@ -1437,3 +1437,128 @@ async def test_a_paper_comes_first_and_its_abstract_is_the_source(domain, monkey
     assert listing.startswith("QUESTION") and "[1] Lecanemab in Early Alzheimer's Disease [paper · NEJM · 2023]" in listing
     assert e["questions"][0]["source"]["url"] == paper["url"] and fetched == []   # picked first, never fetched
     assert paper["url"] in await exam.held_out(db, d)                              # held out like any source
+
+
+# ── More questions per core question, within the time a sitting may take ───
+
+def test_a_new_set_gets_no_more_pages_than_a_sitting_has_time_for():
+    """Three questions per page and core question: 4 core questions at 60 s a question are 12 minutes a page."""
+    assert exam.fit(5, 4, 60.0, 0) == 5              # no limit
+    assert exam.fit(5, 4, None, 30) == 5             # no pace measured yet: never a guessed one
+    assert exam.fit(5, 4, 60.0, 30) == 2             # 24 of the 30 minutes
+    assert exam.fit(5, 4, 60.0, 120) == 5            # all of them fit
+    assert exam.fit(5, 4, 600.0, 30) == 1            # one page at least: an exam there is
+
+
+async def test_the_pace_is_the_slowest_recent_sitting_by_the_questions_the_model_was_asked(sittings):
+    assert await exam.pace(None, "d") is None        # nothing measured
+    sittings += [{"n": 1, "total": 10, "anew": 10, "answering": 300.0},
+                 {"n": 2, "total": 10, "anew": 10, "answering": 450.0, "resit": "r"},   # a resit counts too
+                 {"n": 3, "total": 10, "anew": 4, "answering": 100.0},   # six verdicts kept: the four asked count
+                 {"n": 4, "total": 10, "anew": 2, "answering": 400.0},   # too few asked to tell
+                 {"n": 5, "total": 10, "anew": 0, "answering": 0.0},     # an empty graph: the model never asked
+                 {"n": 6, "total": 10, "seconds": 900}]                  # from before answering time was recorded
+    assert await exam.pace(None, "d") == 45.0
+
+
+async def test_a_question_the_model_was_not_asked_takes_no_part_in_the_pace(monkeypatch, sittings):
+    """A baseline sitting on an empty graph answers in no time: its pace would let any number of pages fit. Nor does
+    a question that could not be graded count."""
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in QUESTIONS}
+
+    async def nothing(db, d, question, k):
+        return {"facts": []}
+    monkeypatch.setattr(exam.kg, "query", nothing)
+    assert (await exam.take(None, "d"))["anew"] == 0
+
+    async def one(db, d, question, k):
+        if question == QUESTIONS[1]["question"]:
+            raise httpx.ConnectError("the graph is out of reach")
+        return {"facts": [{"uid": "f1", "fact": "Leqembi is an antibody.", "sources": ["e"]}]}
+    monkeypatch.setattr(exam.kg, "query", one)
+    assert (await exam.take(None, "d"))["anew"] == 1
+
+
+def test_a_sitting_time_that_is_no_number_of_minutes_is_no_limit(monkeypatch):
+    for odd in ("inf", "nan", "-inf", "soon", ""):
+        monkeypatch.setenv("EXAM_SITTING_MINUTES", odd)
+        assert exam._minutes("EXAM_SITTING_MINUTES") == 0.0
+
+
+async def test_a_sitting_records_how_long_its_questions_took_and_how_many_it_answered_anew(sittings):
+    _Agent.verdicts = {q["question"]: Verdict(points=2, answer="As the source says.", facts=[1]) for q in QUESTIONS}
+    first = await exam.take(None, "d")
+    second = await exam.take(None, "d")              # the same facts shown: both verdicts kept
+    assert (first["anew"], second["anew"]) == (2, 0) and first["answering"] >= 0
+    assert [r["anew"] for r in sittings] == [2, 0]   # stored with the sitting: what pace reads
+
+
+async def test_the_set_records_its_pages_and_what_the_sitting_time_made_of_them(stored, monkeypatch):
+    db, docs = stored
+    asked = []
+
+    async def get(db, d):
+        return {"charter": {**CHARTER, "questions": ["a?", "b?", "c?", "d?"]}}
+
+    async def set_(db, d, c, other, pages, other_kind):
+        asked.append(pages)
+        return [{**QUESTIONS[0], "source": {"url": "https://a.example/q1", "title": ""}}], [], {}
+
+    async def pace(db, d):
+        return 60.0
+
+    async def sketch(*a):
+        pass
+    monkeypatch.setattr(exam.charter, "get", get)
+    monkeypatch.setattr(exam, "_set", set_)
+    monkeypatch.setattr(exam, "pace", pace)
+    monkeypatch.setattr(exam, "_sketch_sources", sketch)
+    monkeypatch.setattr(exam, "PAGES", {"exam": 5, "practice": 2})
+
+    e = await exam.ensure(db, "d")                   # no limit: the pages asked for, no pace read
+    assert asked == [5] and e["pages"] == 5 and "paced" not in e
+    monkeypatch.setattr(exam, "SITTING_MINUTES", 30.0)
+    e = await exam.ensure(db, "d", fresh=True)
+    assert asked == [5, 2] and e["pages"] == 2
+    assert e["paced"] == {"minutes": 30.0, "seconds_per_question": 60.0, "pages_wanted": 5}
+
+
+async def test_more_pages_per_core_question_ask_for_more_picks_from_a_longer_listing(monkeypatch):
+    """Each page read needs a pick, and a spare for the ones that can't be read: five pages, seven picks of fourteen."""
+    prompts = []
+
+    async def ask(output_type, system, prompt, **kw):
+        prompts.append(prompt)
+        return Pick(picks=list(range(1, 21)))        # more than asked for, and than there are
+
+    async def from_page(d, core, goal, page):
+        return [{"question": WORDS[int(page["url"].rsplit("/", 1)[1])], "source": {"url": page["url"], "title": ""}}]
+    WORDS = ["Which antibody clears amyloid?", "How long did the trial run?", "Who funded the cohort?",
+             "Where were patients enrolled?", "Why did swelling occur?", "When was approval granted?",
+             "What dose proved safest?"]
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "_from_page", from_page)
+    results = [{"title": f"Paper {k}", "url": f"https://p.example/{k}", "tier": "paper",
+                "markdown": f"Finding number {k} of the cohort study. " * 40} for k in range(30)]
+
+    mine = await exam._core_questions("d", "core?", "goal", results, [], pages=5)
+    assert len(mine) == 5 and prompts[0].endswith("Pick 7 at most.")
+    assert "[14] Paper 13" in prompts[0] and "[15]" not in prompts[0]
+    prompts.clear()
+    assert len(await exam._core_questions("d", "core?", "goal", results, [], pages=3)) == 3
+    assert prompts[0].endswith("Pick 6 at most.") and "[12] Paper 11" in prompts[0] and "[13]" not in prompts[0]
+
+
+def test_pages_and_the_sitting_time_are_read_from_the_environment_within_bounds(monkeypatch):
+    monkeypatch.setenv("EXAM_PAGES", "40")
+    assert exam._pages("EXAM_PAGES", 3) == exam.MAX_PAGES
+    monkeypatch.setenv("EXAM_PAGES", "0")
+    assert exam._pages("EXAM_PAGES", 3) == 1
+    monkeypatch.setenv("EXAM_PAGES", "many")
+    assert exam._pages("EXAM_PAGES", 3) == 3
+    monkeypatch.delenv("EXAM_PAGES")
+    assert exam._pages("EXAM_PAGES", 3) == 3
+    monkeypatch.setenv("EXAM_SITTING_MINUTES", "-5")
+    assert exam._minutes("EXAM_SITTING_MINUTES") == 0.0
+    monkeypatch.setenv("EXAM_SITTING_MINUTES", "45")
+    assert exam._minutes("EXAM_SITTING_MINUTES") == 45.0

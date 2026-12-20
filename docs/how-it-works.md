@@ -126,6 +126,13 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   sittings stay out of the graph's scores. The app (and the Head) read each change in the score against that spread:
   a change no larger than what the same set, graded by the same grader, moved by with nothing learned is called noise,
   not learning; until a resit has measured it, the app offers one.
+  More questions narrow the score's range and lengthen a sitting: `EXAM_PAGES` and `EXAM_PRACTICE_PAGES` set the pages
+  each core question's questions are written from (1 to 6, three questions a page; 3 and 2 by default), for the next
+  set — the current one stays as it was set. `EXAM_SITTING_MINUTES` (0: no limit) is the time a sitting may take: a
+  new set then gets no more pages than fit it, at the seconds a question took at the slowest recent sitting of this
+  domain, counting only the questions the model answered and graded anew (a kept verdict or a question the graph
+  found nothing for takes no time to speak of). Until a sitting has measured it the pages asked for are used; a pace
+  is measured, never guessed. The set records its `pages` and, with a limit, what the limit made of them (`paced`).
   Off-the-mark questions can be dropped, or new ones set; `LLM_MODEL_EXAMINER=anthropic:<model>` lets a stronger model
   write and grade it, and `LLM_MODEL_GRADER` has a model of another family grade the answers, since a judge tends to
   prefer its own. Each sitting records the model that wrote its answers and the one that graded them; a new grader

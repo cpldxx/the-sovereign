@@ -99,7 +99,10 @@ running the lab, labeling, or a decision.
       the API and `./sovereign resit` (2026-12-18)
     - [x] Shown in the app beside the score, and a change between sittings read against it (2026-12-19)
     - [ ] *(owner)* Run it on a real domain; the spread goes under Measured
-  - [ ] More questions per core question, within the time a sitting may take
+  - [x] More questions per core question, within the time a sitting may take: `EXAM_PAGES` / `EXAM_PRACTICE_PAGES`
+    (1-6 pages per core question, three questions a page; defaults unchanged at 3 and 2) for the next set, cut to what
+    fits `EXAM_SITTING_MINUTES` at the pace this domain's sittings were measured at (2026-12-20)
+  - [ ] *(owner)* Raise `EXAM_PAGES` on a real domain once a sitting has measured its pace, and set new questions
 - [ ] Questions carry dates; false-premise and unanswerable questions
 - [ ] Past graph snapshots re-sit the same pool: a learning curve
 - [ ] *(owner)* Grade a sample of answers by hand
