@@ -1562,3 +1562,67 @@ def test_pages_and_the_sitting_time_are_read_from_the_environment_within_bounds(
     assert exam._minutes("EXAM_SITTING_MINUTES") == 0.0
     monkeypatch.setenv("EXAM_SITTING_MINUTES", "45")
     assert exam._minutes("EXAM_SITTING_MINUTES") == 45.0
+
+
+# ── Questions carry dates ──────────────────────────────────────────────────
+
+def _written(n: int) -> exam.Written:
+    return exam.Written(question=f"What is finding {n}?", answer=f"Finding {n}", statement=f"Finding {n} is stated.")
+
+
+async def _write_from(monkeypatch, page: dict) -> list[dict]:
+    async def ask(*a, **k):
+        return exam.CoreExam(basic=_written(1), working=_written(2), deep=_written(3))
+
+    async def validate(text, source, statements):
+        return [type("V", (), {"supported": True, "reliability": 0.9})() for _ in statements]
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "validate", validate)
+    monkeypatch.setattr(exam, "now", lambda: "2026-03-04T05:06:07+00:00")
+    return await exam._from_page("d", "core?", "goal", {"url": "https://p.example/1", "title": "A paper",
+                                                         "markdown": "Finding text. " * 80, **page})
+
+
+async def test_a_question_carries_when_it_was_written_and_its_papers_year(monkeypatch):
+    mine = await _write_from(monkeypatch, {"year": 2019})
+    assert len(mine) == 3
+    assert all(q["set_at"] == "2026-03-04T05:06:07+00:00" for q in mine)
+    assert all(q["source"] == {"url": "https://p.example/1", "title": "A paper", "year": 2019} for q in mine)
+    mine[0]["source"]["title"] = "changed"            # each question's source is its own
+    assert mine[1]["source"]["title"] == "A paper"
+
+
+@pytest.mark.parametrize("year", [None, 0, "2019", 2019.0, True, 3000])
+async def test_a_source_without_a_year_that_can_be_claims_none(monkeypatch, year):
+    mine = await _write_from(monkeypatch, {"year": year})
+    assert all(q["source"] == {"url": "https://p.example/1", "title": "A paper"} for q in mine)
+
+
+async def test_a_papers_year_reaches_the_page_its_questions_are_written_from(monkeypatch):
+    seen = []
+
+    async def papers(query):
+        return [{"title": "Cohort study", "url": "https://doi.example/1", "year": 2021, "venue": "Journal",
+                 "abstract": "abstract", "markdown": "Cohort finding. " * 80}]
+
+    async def search(query):
+        return []
+
+    async def known_sources(db, d, urls):
+        return []
+
+    async def ask(*a, **k):
+        return Pick(picks=[1])
+
+    async def from_page(d, core, goal, page):
+        seen.append(page)
+        return []
+    monkeypatch.setattr(exam, "_papers", papers)
+    monkeypatch.setattr(exam, "_search", search)
+    monkeypatch.setattr(exam.kg, "known_sources", known_sources)
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "_from_page", from_page)
+    results = await exam._candidates(None, "d", ["cohort"])
+    assert results[0]["year"] == 2021
+    await exam._core_questions("d", "core?", "goal", results, [])
+    assert seen[0]["year"] == 2021 and seen[0]["url"] == "https://doi.example/1"

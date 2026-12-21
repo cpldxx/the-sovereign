@@ -80,7 +80,9 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   authoritative sources, never from a model's memory: per core question of the charter, web searches for papers,
   reviews and official documents, the best result read in full, and from it a basic, a working and a deep question,
   each with its reference answer. Round trip: the Validator checks each question-and-answer against the page, and one
-  the page doesn't state is dropped — so no question rests on a detail a model made up. The exam's sources are
+  the page doesn't state is dropped — so no question rests on a detail a model made up. Each question carries its
+  dates: when it was written and, for a paper, the year it was published — a reference answer is what was known then.
+  The exam's sources are
   **held out** (research skips them, like a test set never trained on): the graph has to learn the answers elsewhere.
   And they are new to the graph when the exam is set: never a page it has read, nor a copy of one under another
   address (a reprint or a mirror, found by comparing near-duplicate sketches of the texts). Each source's sketch is

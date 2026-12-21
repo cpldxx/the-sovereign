@@ -176,7 +176,7 @@ export interface ExamItem {
   question: string;
   points: 0 | 1 | 2;
   reference: string;     // the answer as the exam's source states it
-  source: { url: string; title: string } | null;   // held out: research never learns from it
+  source: { url: string; title: string; year?: number } | null;   // held out: research never learns from it; year: published (papers)
   conflict: boolean;     // the graph's facts contradict the reference
   answer: string;        // from the graph's facts only
   facts: string[];
@@ -232,7 +232,8 @@ export interface ExamRun extends ExamSitting {
 
 export interface ExamState {
   exam: { version: number; created_at: string; cores: string[]; unsourced?: number[];
-          questions: { id: string; core: number; tier?: string; question: string; answer?: string; source?: { url: string; title: string } }[] } | null;
+          questions: { id: string; core: number; tier?: string; question: string; answer?: string; set_at?: string;
+                       source?: { url: string; title: string; year?: number } }[] } | null;
   latest: ExamRun | null;
   history: ExamSitting[];   // oldest first
   noise_floor?: ExamNoiseFloor | null;

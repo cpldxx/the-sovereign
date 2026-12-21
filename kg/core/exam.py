@@ -6,7 +6,8 @@
            and of the web for reviews and official documents, the most authoritative result read in full, and from it a basic, a working and a deep question, each with its
            reference answer and the statement it makes. Round trip: the Validator checks each statement against the
            page, and a question the page doesn't state is dropped (Alberti et al. 2019; premise verification against
-           retrieved evidence, EMNLP 2025). Kept until the charter's questions or depth change, new ones are asked
+           retrieved evidence, EMNLP 2025). Each question carries its dates: when it was written, and the year its
+           source was published where the paper index gives one. Kept until the charter's questions or depth change, new ones are asked
            for, or the user removes one — a new exam (its version) starts a new series. More pages per core
            question (EXAM_PAGES, EXAM_PRACTICE_PAGES) are more questions and a narrower range; a new set gets no more
            than a sitting has time for (EXAM_SITTING_MINUTES), at the pace this domain's sittings were measured at
@@ -663,7 +664,8 @@ async def _candidates(db: ArcadeDB, domain: str, queries: list[str], taken: set[
         for p in await _papers(queries[0]):
             venue = " · ".join(str(x) for x in (p.get("venue"), p.get("year")) if x)
             found.setdefault(p["url"], {"title": f"{p['title']} [paper{' · ' + venue if venue else ''}]", "url": p["url"],
-                                        "snippet": p.get("abstract", ""), "markdown": p["markdown"], "tier": "paper"})
+                                        "snippet": p.get("abstract", ""), "markdown": p["markdown"], "tier": "paper",
+                                        "year": p.get("year")})
     except httpx.HTTPError as e:
         print(f"[Exam] {domain}: paper search failed ({type(e).__name__})", flush=True)
     for q in queries[:3]:
@@ -678,8 +680,16 @@ async def _candidates(db: ArcadeDB, domain: str, queries: list[str], taken: set[
     return [r for r in ranked if r["url"] not in read]
 
 
+def _year(value) -> int | None:
+    """A source's year of publication as its index gives it, or None: no year, or one that can't be (a paper dated
+    0, or years ahead)."""
+    return value if type(value) is int and 1500 <= value <= date.today().year + 1 else None
+
+
 async def _from_page(domain: str, core: str, goal: str, page: dict) -> list[dict]:
-    """A basic, a working and a deep question written from one page — those the page states (round trip)."""
+    """A basic, a working and a deep question written from one page — those the page states (round trip). Each carries
+    its dates: when it was written (`set_at`) and, where the source's index gives one, the year the source was
+    published (`source.year`: papers; a web page's is not known) — a reference answer is what was known then."""
     language = "the core question's language"
     text = page["markdown"][:SOURCE_CHARS]
     with activity.working(domain, "learning", f"exam: writing from {urlsplit(page['url']).netloc}"):
@@ -689,8 +699,11 @@ async def _from_page(domain: str, core: str, goal: str, page: dict) -> list[dict
     tiers = [(t, w) for t, w in tiers if w.question.strip() and w.statement.strip()]
     with activity.working(domain, "validator", "exam: checking questions against their source"):
         verdicts = await validate(text, page["url"], [w.statement for _, w in tiers])
+    year = _year(page.get("year"))
+    source = {"url": page["url"], "title": page.get("title") or "", **({"year": year} if year else {})}
+    stamp = now()
     return [{"tier": t, "question": " ".join(w.question.split()), "answer": w.answer.strip(),
-             "statement": w.statement.strip(), "source": {"url": page["url"], "title": page.get("title") or ""}}
+             "statement": w.statement.strip(), "source": dict(source), "set_at": stamp}
             for (t, w), v in zip(tiers, verdicts) if v.supported and v.reliability >= TRUSTED]
 
 
@@ -747,7 +760,8 @@ async def _core_questions(domain: str, core: str, goal: str, results: list[dict]
                 break
             left -= 1
             if r.get("markdown"):    # a paper: its abstract is the source, nothing to fetch
-                page = {"url": r["url"], "title": r["title"], "status": "full", "markdown": r["markdown"]}
+                page = {"url": r["url"], "title": r["title"], "status": "full", "markdown": r["markdown"],
+                        "year": r.get("year")}
             else:
                 try:
                     with activity.working(domain, "research", f"exam: reading {urlsplit(r['url']).netloc}"):

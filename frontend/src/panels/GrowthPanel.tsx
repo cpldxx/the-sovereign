@@ -137,7 +137,7 @@ function Core({ core, items, onRemove }: { core: ExamCore; items: ExamItem[]; on
                     <span className="text-dim">Source says:</span> {x.reference}
                     {x.source && (
                       <a href={x.source.url} target="_blank" rel="noreferrer" title={x.source.title || x.source.url}
-                        className="ml-1 inline-flex items-center gap-0.5 underline hover:text-ink">{host(x.source.url)}<ExternalLink size={9} /></a>
+                        className="ml-1 inline-flex items-center gap-0.5 underline hover:text-ink">{host(x.source.url)}{x.source.year ? ` ${x.source.year}` : ''}<ExternalLink size={9} /></a>
                     )}
                   </p>
                 )}

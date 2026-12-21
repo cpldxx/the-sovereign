@@ -104,6 +104,14 @@ running the lab, labeling, or a decision.
     fits `EXAM_SITTING_MINUTES` at the pace this domain's sittings were measured at (2026-12-20)
   - [ ] *(owner)* Raise `EXAM_PAGES` on a real domain once a sitting has measured its pace, and set new questions
 - [ ] Questions carry dates; false-premise and unanswerable questions
+  - [x] Each question carries when it was written and, for a paper, the year its source was published; shown beside
+    the source in the app (2026-12-21)
+  - [ ] The date a reference answer holds as of, read from the source where it says one, and how fast the answer
+    changes (never / slowly / fast); scores per group
+  - [ ] Unanswerable questions: ones no public source answers, where the right answer is to say so; graded on that,
+    scored apart
+  - [ ] False-premise questions: written from a source against a premise it refutes, where the right answer corrects
+    the premise; graded on that, scored apart
 - [ ] Past graph snapshots re-sit the same pool: a learning curve
 - [ ] *(owner)* Grade a sample of answers by hand
 
