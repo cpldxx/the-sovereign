@@ -182,6 +182,8 @@ export interface ExamItem {
   facts: string[];
   sources: number;
   well_sourced: boolean; // a cited fact has more than one source
+  as_of?: string;        // the date the reference holds as of, where its source says one
+  changes?: ExamPace;    // how fast that answer changes
 }
 
 export interface ExamCore {
@@ -223,16 +225,20 @@ export interface ExamNoiseFloor {
   graph_moved: boolean;    // research ingested meanwhile: part of the spread may be learning
 }
 
+export type ExamPace = 'never' | 'slowly' | 'fast';
+
 export interface ExamRun extends ExamSitting {
   conflicts?: number;
   items: ExamItem[];
   cores: ExamCore[];
   seconds: number;
+  /** The score on the questions whose answer changes never / slowly / fast; none for sets from before that was asked. */
+  by_change?: { changes: ExamPace; total: number; score: number; score_range: [number, number] | null }[];
 }
 
 export interface ExamState {
   exam: { version: number; created_at: string; cores: string[]; unsourced?: number[];
-          questions: { id: string; core: number; tier?: string; question: string; answer?: string; set_at?: string;
+          questions: { id: string; core: number; tier?: string; question: string; answer?: string; set_at?: string; as_of?: string; changes?: ExamPace;
                        source?: { url: string; title: string; year?: number } }[] } | null;
   latest: ExamRun | null;
   history: ExamSitting[];   // oldest first

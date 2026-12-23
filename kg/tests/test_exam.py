@@ -1626,3 +1626,62 @@ async def test_a_papers_year_reaches_the_page_its_questions_are_written_from(mon
     assert results[0]["year"] == 2021
     await exam._core_questions("d", "core?", "goal", results, [])
     assert seen[0]["year"] == 2021 and seen[0]["url"] == "https://doi.example/1"
+
+
+# ── As of when, and how fast it changes ────────────────────────────────────
+
+@pytest.mark.parametrize("said, kept", [
+    ("March 2024", "March 2024"), ("march  2024", "March 2024"), ("2024", "2024"),
+    ("April 2024", None),        # not on the page
+    ("202", None), ("March", None),   # no year
+    ("2999", None),              # a year that hasn't come
+    ("", None),
+])
+def test_the_date_an_answer_holds_as_of_is_kept_only_as_the_page_says_it(said, kept):
+    page = "As of March\n2024 there were 12 sites. Capacity may double by 2999. Order 120245."
+    assert exam._as_of(said, page) == kept
+
+
+def test_a_year_inside_a_longer_number_is_not_a_date():
+    assert exam._as_of("2024", "Order 120245 shipped.") is None
+
+
+async def test_a_question_carries_its_as_of_date_and_pace_of_change(monkeypatch):
+    def written(n, **more):
+        return exam.Written(question=f"What is finding {n}?", answer=f"Finding {n}",
+                            statement=f"Finding {n} is stated.", **more)
+
+    async def ask(*a, **k):
+        return exam.CoreExam(basic=written(1, as_of="May 2025", changes="Fast."), working=written(2, changes="weekly"),
+                             deep=written(3, as_of="June 2001"))
+
+    async def validate(text, source, statements):
+        return [type("V", (), {"supported": True, "reliability": 0.9})() for _ in statements]
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "validate", validate)
+    mine = await exam._from_page("d", "core?", "goal", {"url": "https://p.example/1", "title": "A page",
+                                                         "markdown": "Counted in May 2025. " * 60})
+    assert mine[0]["as_of"] == "May 2025" and mine[0]["changes"] == "fast"
+    assert "as_of" not in mine[1] and "changes" not in mine[1]
+    assert "as_of" not in mine[2] and "changes" not in mine[2]
+
+
+def test_a_sitting_is_scored_per_pace_of_change():
+    def item(n, points, changes=None):
+        return {"id": f"q{n}", "points": points, "source": {"url": f"https://p.example/{n}"},
+                **({"changes": changes} if changes else {})}
+    items = [item(1, 2, "fast"), item(2, 0, "fast"), item(3, 1, "never"), item(4, 2)]
+    groups = exam.by_change(items)
+    assert [(g["changes"], g["total"], g["score"]) for g in groups] == [("never", 1, 50), ("fast", 2, 50)]
+    assert groups[0]["score_range"] is None and groups[1]["score_range"]
+    assert exam._ranged({"items": items})["by_change"] == groups
+    assert exam.by_change([item(1, 2)]) == [] and exam.by_change([]) == []
+
+
+def test_a_null_or_a_bare_year_does_not_cost_the_questions():
+    w = exam.Written.model_validate({"question": "q", "answer": "a", "statement": "s",
+                                     "as_of": 2024, "changes": None})
+    assert w.as_of == "2024" and w.changes == ""
+    w = exam.Written.model_validate({"question": "q", "answer": "a", "statement": "s",
+                                     "as_of": None, "changes": ["fast"]})
+    assert w.as_of == "" and w.changes == ""

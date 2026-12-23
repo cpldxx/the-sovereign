@@ -135,6 +135,7 @@ function Core({ core, items, onRemove }: { core: ExamCore; items: ExamItem[]; on
                 {x.reference && (
                   <p className="text-[11.5px] leading-snug text-faint">
                     <span className="text-dim">Source says:</span> {x.reference}
+                    {x.as_of && <span> (source’s date: {x.as_of})</span>}
                     {x.source && (
                       <a href={x.source.url} target="_blank" rel="noreferrer" title={x.source.title || x.source.url}
                         className="ml-1 inline-flex items-center gap-0.5 underline hover:text-ink">{host(x.source.url)}{x.source.year ? ` ${x.source.year}` : ''}<ExternalLink size={9} /></a>
@@ -286,6 +287,12 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
               {!!run.conflicts && <> · {run.conflicts} contradict{run.conflicts === 1 ? 's' : ''} the source</>}
               <span className="text-faint"> — {when(run.created_at)}, from {run.graph.entities.toLocaleString()} entities and {run.graph.facts.toLocaleString()} facts</span>
             </p>
+            {!!run.by_change?.length && (
+              <p className="text-[10.5px] leading-snug text-faint" title="The examiner's judgement of how fast each reference answer changes">
+                By how fast the answer changes: {run.by_change.map(g =>
+                  `${g.changes} ${g.score}${g.score_range ? ` (${g.score_range[0]}–${g.score_range[1]})` : ''}, ${g.total} question${g.total === 1 ? '' : 's'}`).join(' · ')}
+              </p>
+            )}
             {noise ? (
               <p className="text-[10.5px] leading-snug text-faint">
                 With nothing learned, the score moved by up to {noise.spread} point{noise.spread === 1 ? '' : 's'} ({noise.sittings} sittings

@@ -7,8 +7,9 @@
            reference answer and the statement it makes. Round trip: the Validator checks each statement against the
            page, and a question the page doesn't state is dropped (Alberti et al. 2019; premise verification against
            retrieved evidence, EMNLP 2025). Each question carries its dates: when it was written, and the year its
-           source was published where the paper index gives one. Kept until the charter's questions or depth change, new ones are asked
-           for, or the user removes one — a new exam (its version) starts a new series. More pages per core
+           source was published where the paper index gives one; the date its answer holds as of, where the source says
+           one (kept only as the page words it), and how fast that answer changes (the examiner's judgement: never,
+           slowly, fast). Kept until the charter's questions or depth change, new ones are asked for, or the user removes one — a new exam (its version) starts a new series. More pages per core
            question (EXAM_PAGES, EXAM_PRACTICE_PAGES) are more questions and a narrower range; a new set gets no more
            than a sitting has time for (EXAM_SITTING_MINUTES), at the pace this domain's sittings were measured at
     hold   the exam's sources are held out: research skips them (they count as read), so the graph has to learn the
@@ -30,7 +31,8 @@
            judge prefers answers it wrote itself. Each sitting records both models; a new grader grades every answer
            anew, and a score is compared only with sittings by the same grader
     score  100 × points / (2 × questions); per core question the same — open below 25, answered from 75. With it its
-           95 % range (score_range): where the score could lie on another draw of questions like these. Questions
+           95 % range (score_range): where the score could lie on another draw of questions like these; and the same
+           for the questions of each pace of change (by_change). Questions
            written from one page rise and fall together, so they count as fewer (clustered by page) — a few points'
            change between sittings is often inside it
     loop   the practice set's open questions are the learning cycle's first gaps (learning.gaps): research goes where
@@ -74,7 +76,7 @@ from datetime import date, datetime
 from urllib.parse import urldefrag, urlsplit
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
@@ -122,6 +124,7 @@ TRUSTED = 0.5         # the Validator's reliability a kept question needs
 ANSWERED, PARTIAL = 75, 25
 GROUNDED = 2          # the exam format: 2 = written from sources with reference answers (older exams are set again)
 TIERS = ("basic", "working", "deep")
+CHANGES = ("never", "slowly", "fast")   # how fast a reference answer changes
 SEARCH_PAGES = 3      # pages live search reads per question
 SEARCH_TRIED = 6      # search results it tries, in the engines' order, to read them
 SEARCH_CHARS = 4000   # characters of their passages it is shown
@@ -176,6 +179,16 @@ class Written(BaseModel):
     answer: str = Field(description="Its answer as the source states it — short")
     statement: str = Field(description="The question and its answer as one self-contained sentence, as the source "
                                        "states it")
+    # Plain strings, checked in code (_as_of, _changes): a shape the model can't fill must not cost the question.
+    as_of: str = Field("", description="The date the source gives for which this answer holds, in the source's own "
+                                       "words; empty if it gives none")
+    changes: str = Field("", description="How fast this answer changes: never, slowly or fast")
+
+    @field_validator("as_of", "changes", mode="before")
+    @classmethod
+    def _text(cls, value):
+        """A null or a bare year (2024) is as usable as a string; anything else says nothing."""
+        return str(value) if type(value) in (str, int) else ""
 
 
 class CoreExam(BaseModel):
@@ -220,7 +233,10 @@ domain (the user wants: {goal}). Three questions, one per level:
 Each asks ONE thing in one short sentence, about the subject — never about the source document itself (its title,
 authors, venue or date). Everything in a question and its answer must be stated in the source — names, numbers, dates
 exactly as written there; nothing from your own memory. Give each its answer as the source states
-it, and the question and answer together as one self-contained statement. Write in {language}."""
+it, and the question and answer together as one self-contained statement. Write in {language}.
+Also give, for each: as_of — the date the source says its answer holds as of, copied exactly from the source (empty
+when the source gives none; never guess one) — and changes, how fast the answer changes: never (a settled fact or a
+past event), slowly (over years), fast (within months)."""
 
 # Two steps, kept apart: the graph's answer is written without the reference, then compared with it. Shown both at
 # once, the examiner wrote the reference into "the graph's answer" (measured 2026-10-28) — answering in isolation keeps
@@ -686,10 +702,33 @@ def _year(value) -> int | None:
     return value if type(value) is int and 1500 <= value <= date.today().year + 1 else None
 
 
+def _as_of(value: str, text: str) -> str | None:
+    """The date an answer holds as of, only if the page says it: found in its text as given, with a year that has
+    come. Anything else is the model's own."""
+    said = " ".join(value.split())
+    years = [int(y) for y in re.findall(r"(?<!\d)(?:1[5-9]|20)\d\d(?!\d)", said)]
+    if not years or len(said) > 40 or max(years) > date.today().year:
+        return None
+    found = re.search(rf"(?<!\d){re.escape(said)}(?!\d)", " ".join(text.split()), re.I)
+    return found.group(0) if found else None
+
+
+def _changes(value: str) -> str | None:
+    pace = value.strip().strip(".").lower()
+    return pace if pace in CHANGES else None
+
+
+def _dated(w: Written, text: str) -> dict:
+    """A question's as_of and changes, each only where it stands."""
+    found = {"as_of": _as_of(w.as_of, text), "changes": _changes(w.changes)}
+    return {k: v for k, v in found.items() if v}
+
+
 async def _from_page(domain: str, core: str, goal: str, page: dict) -> list[dict]:
     """A basic, a working and a deep question written from one page — those the page states (round trip). Each carries
     its dates: when it was written (`set_at`) and, where the source's index gives one, the year the source was
-    published (`source.year`: papers; a web page's is not known) — a reference answer is what was known then."""
+    published (`source.year`: papers; a web page's is not known) — a reference answer is what was known then. Where
+    the page says it, the date the answer holds as of (`as_of`), and how fast the answer changes (`changes`)."""
     language = "the core question's language"
     text = page["markdown"][:SOURCE_CHARS]
     with activity.working(domain, "learning", f"exam: writing from {urlsplit(page['url']).netloc}"):
@@ -703,7 +742,7 @@ async def _from_page(domain: str, core: str, goal: str, page: dict) -> list[dict
     source = {"url": page["url"], "title": page.get("title") or "", **({"year": year} if year else {})}
     stamp = now()
     return [{"tier": t, "question": " ".join(w.question.split()), "answer": w.answer.strip(),
-             "statement": w.statement.strip(), "source": dict(source), "set_at": stamp}
+             "statement": w.statement.strip(), "source": dict(source), "set_at": stamp, **_dated(w, text)}
             for (t, w), v in zip(tiers, verdicts) if v.supported and v.reliability >= TRUSTED]
 
 
@@ -1016,9 +1055,19 @@ def _lead(pairs: list[tuple[str, int, int]]) -> dict:
             "lead_range": [max(-100, round(100 * mean - half)), min(100, round(100 * mean + half))]}
 
 
+def by_change(items: list[dict]) -> list[dict]:
+    """A sitting's score on the questions of each pace of change: {changes, total, score, score_range}, never first.
+    Questions without one (sets from before 2026-12-23) are in none."""
+    groups = [(pace, [x for x in items if x.get("changes") == pace]) for pace in CHANGES]
+    return [{"changes": pace, "total": len(mine), "score": round(100 * sum(x["points"] for x in mine) / (2 * len(mine))),
+             "score_range": score_range(mine)} for pace, mine in groups if mine]
+
+
 def _ranged(run: dict) -> dict:
-    """A sitting with its score's 95 % range, from its answers: sittings from before ranges have one too."""
-    return {**run, "score_range": score_range(run.get("items") or [])}
+    """A sitting with its score's 95 % range and its score per pace of change, from its answers: sittings from before
+    ranges have one too."""
+    items = run.get("items") or []
+    return {**run, "score_range": score_range(items), "by_change": by_change(items)}
 
 
 def _evidence(q: dict, found: list[dict], who: Answerer = GRAPH) -> str:
@@ -1092,7 +1141,8 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
                       "conflict": v.conflict, "answer": v.answer.strip(), "facts": [f["uid"] for f in cited],
                       "sources": len({s for f in cited for s in f.get("sources") or []}),
                       "well_sourced": any((f.get("evidence") or 0) >= 2 for f in cited), "evidence": evidence,
-                      "shown": sum(len(who.text(f)) for f in found), "grader": GRADER})
+                      "shown": sum(len(who.text(f)) for f in found), "grader": GRADER,
+                      **{k: q[k] for k in ("as_of", "changes") if k in q}})
     if (ungraded := sum(not x["evidence"] for x in items)) * 2 > len(items):
         raise ExamError(f"{ungraded} of {len(items)} questions could not be graded — the sitting is called off, "
                         "not scored")
