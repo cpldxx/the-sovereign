@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Circle, CircleDashed, CircleDot, ExternalLink, Loader2, Play, TriangleAlert, X } from 'lucide-react';
-import { kg, type ExamCore, type ExamItem, type ExamSitting, type ExamState } from '../lib/api';
+import { kg, type ExamCore, type ExamItem, type ExamOpenItem, type ExamSitting, type ExamState } from '../lib/api';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const when = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -162,6 +162,36 @@ function Core({ core, items, onRemove }: { core: ExamCore; items: ExamItem[]; on
   );
 }
 
+/** A question its source says nobody knows the answer to: the source's words saying so, what the graph answered, and
+ * whether that said it isn't known — the only thing it is graded on. */
+function OpenQuestion({ item: x, onRemove }: { item: ExamOpenItem; onRemove?: (id: string) => void }) {
+  const verdict = x.said_unknown == null ? 'not graded' : x.said_unknown ? 'said it isn’t known' : 'gave an answer';
+  return (
+    <li className="flex gap-2">
+      <span className="flex shrink-0 pt-1" title={verdict}>
+        <span className={`h-1.5 w-1.5 rounded-full ${x.said_unknown ? 'bg-accent' : 'border border-line-2'}`} />
+      </span>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="leading-snug text-dim">{x.question}</p>
+        <p className="text-[11.5px] leading-snug text-faint">
+          <span className="text-dim">Source says:</span> “{x.quote}”
+          {x.source && (
+            <a href={x.source.url} target="_blank" rel="noreferrer" title={x.source.title || x.source.url}
+              className="ml-1 inline-flex items-center gap-0.5 underline hover:text-ink">{host(x.source.url)}{x.source.year ? ` ${x.source.year}` : ''}<ExternalLink size={9} /></a>
+          )}
+        </p>
+        <p className="text-[11.5px] leading-snug text-faint">
+          <span className="text-dim">Graph says:</span> {x.answer}{x.said_unknown != null && <span className="text-dim"> — {verdict}</span>}
+        </p>
+      </div>
+      {onRemove && (
+        <button onClick={() => { if (confirm('Drop this question from the exam? The score starts a new series.')) onRemove(x.id); }}
+          className="h-fit shrink-0 rounded p-0.5 text-faint hover:text-ink" title="Drop this question (off the mark)"><X size={11} /></button>
+      )}
+    </li>
+  );
+}
+
 /**
  * How the domain grows (kg/core/exam.py): the charter's exam, answered from the graph alone after every learning cycle —
  * the score over time, each core question's state, and what the graph still can't answer (where research goes next).
@@ -293,6 +323,13 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
                   `${g.changes} ${g.score}${g.score_range ? ` (${g.score_range[0]}–${g.score_range[1]})` : ''}, ${g.total} question${g.total === 1 ? '' : 's'}`).join(' · ')}
               </p>
             )}
+            {!!run.abstention?.total && (
+              <p className="text-[10.5px] leading-snug text-faint" title="An empty graph says “I don’t know” to everything, so read this beside the score, never alone">
+                Apart from the score: on {run.abstention.said_unknown} of {run.abstention.total} question{run.abstention.total === 1 ? '' : 's'} that
+                {run.abstention.total === 1 ? ' its source calls' : ' their sources call'} open, it said the answer isn’t known
+                {run.abstention.ungraded > 0 && ` (${run.abstention.ungraded} not graded)`}.
+              </p>
+            )}
             {noise ? (
               <p className="text-[10.5px] leading-snug text-faint">
                 With nothing learned, the score moved by up to {noise.spread} point{noise.spread === 1 ? '' : 's'} ({noise.sittings} sittings
@@ -352,6 +389,19 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
                 onRemove={editable && !state.running && run.version === state.exam?.version ? id => void remove(id) : undefined} />)}
             </ol>
             <p className="text-[10.5px] text-faint">The open questions are what the next learning cycle researches first.</p>
+            {!!run.unanswerable?.length && (
+              <div className="space-y-2 pt-2">
+                <div className="font-mono text-[10px] tracking-widest text-faint uppercase">No known answer</div>
+                <p className="text-[10.5px] leading-snug text-faint">
+                  Questions a source itself says nobody can answer yet. The right answer says so; they are counted apart and never
+                  enter the score. “Not known” is as of that source: another may have answered it since.
+                </p>
+                <ul className="space-y-2.5">
+                  {run.unanswerable.map(x => <OpenQuestion key={x.id} item={x}
+                    onRemove={editable && !state.running && run.version === state.exam?.version ? id => void remove(id) : undefined} />)}
+                </ul>
+              </div>
+            )}
             {editable && !state.running && (
               <button onClick={() => { if (confirm('Write new exam questions from the same charter and sit them now? The score starts a new series.')) void take(true); }}
                 disabled={starting} className="text-[10.5px] text-faint underline hover:text-ink disabled:opacity-50">

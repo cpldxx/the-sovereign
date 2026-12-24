@@ -805,6 +805,32 @@ async def test_every_answerer_sits_at_one_sitting_and_the_graph_is_compared_with
     assert [h["score"] for h in await exam.history(None, "d", by="pages")] == [50]
 
 
+async def test_the_comparison_counts_apart_who_said_an_open_question_isnt_known(monkeypatch, compared, sittings):
+    """Beside the scores, never in them: on the questions nobody knows the answer to, who said so. The baseline shown
+    nothing says so; the graph, shown a fact, gave an answer."""
+    apart = [{"id": "u1", "core": 1, "question": "Does the benefit last beyond 18 months?", "quote": QUOTE}]
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": QUESTIONS, "unanswerable": apart}
+
+    async def ask(output_type, system, prompt, **kw):
+        if output_type is str:
+            return "As the source says [1]."
+        return exam.Abstention(said_unknown=False) if output_type is exam.Abstention else Grade(points=2)
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam, "_ask", ask)
+
+    c = await exam.sit_all(None, "d")
+    assert {a["answerer"]: a["abstention"] for a in c["answerers"]} == {
+        "graph": {"said_unknown": 0, "total": 1, "ungraded": 0}, "pages": {"said_unknown": 1, "total": 1, "ungraded": 0}}
+    assert [a["total"] for a in c["answerers"]] == [len(QUESTIONS)] * 2          # no part of the score
+    md = exam.markdown(c)
+    assert "| graph | 0 | 1 | 0 |" in md and "| pages | 1 | 0 | 0 |" in md and "never alone" in md
+    # A set without such questions: no such table.
+    plain = {**c, "answerers": [{**a, "abstention": None} for a in c["answerers"]]}
+    assert "Said it isn't known" not in exam.markdown(plain)
+
+
 async def test_no_baseline_sits_when_the_graph_cant_and_no_other_sitting_runs_in_between(monkeypatch, compared,
                                                                                          sittings):
     """Without the graph's sitting there is nothing to compare with: the rest don't sit. And a comparison holds the

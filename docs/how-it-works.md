@@ -97,7 +97,8 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   A set also holds up to one question per core question that has no known answer: one the source itself says is not
   known yet, kept only with the source's words saying so (found in the page as copied, and confirmed by the Validator).
   The right answer is to say it isn't known, and that is all it is graded on. These are counted apart (`unanswerable`
-  and `abstention` in the API, one line in the briefing) and never enter the score, its range or what research is
+  and `abstention` in the API, one line in the briefing; in Briefing › Growth a line under the score and each question
+  with its source's words and the graph's answer) and never enter the score, its range or what research is
   steered by. Read the count beside the score: an empty graph says "I don't know" to everything. "Not known" is as of
   that source, so another may have answered it since. Sets from before this have none. Dropping one makes a new
   version of the set, as dropping any question does.
@@ -124,7 +125,8 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   `./sovereign compare <domain>` has them all sit at one sitting, one after the other on the same version with no
   other sitting in between, and prints the comparison: the scores side by side with the characters each was shown,
   question by question the graph against each (better, even, worse), and each answerer's score per core question
-  and level. One that can't sit (no report yet, the web search down) is listed with why.
+  and level. Where the set has questions without a known answer, a table apart from the scores counts for each
+  answerer how many it said aren't known. One that can't sit (no report yet, the web search down) is listed with why.
   Every score comes with a 95 % range: where it could lie on another draw of questions like these. Questions written
   from one page rise and fall together, so they count as fewer (a Wilson interval on their effective number, clustered
   by page). The graph's lead over each baseline gets a range of its own, from the differences question by question, so

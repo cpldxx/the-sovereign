@@ -186,6 +186,20 @@ export interface ExamItem {
   changes?: ExamPace;    // how fast that answer changes
 }
 
+/** A question its source says nobody knows the answer to yet: graded only on saying so, apart from the score. */
+export interface ExamOpenItem {
+  id: string;
+  core: number;
+  question: string;
+  quote: string;                  // the source's own words saying it isn't known
+  source: { url: string; title: string; year?: number } | null;
+  answer: string;                 // from the graph's facts only
+  said_unknown?: boolean | null;  // null: not graded
+}
+
+/** Of the unanswerable questions a sitting graded, how many it said aren't known. */
+export interface ExamAbstention { said_unknown: number; total: number; ungraded: number }
+
 export interface ExamCore {
   core: number;
   question: string;
@@ -206,6 +220,7 @@ export interface ExamSitting {
   open: number;
   total: number;
   graph: { entities: number; facts: number };
+  abstention?: ExamAbstention | null;   // apart from the score; null for a set without such questions
   grader?: string;                 // who graded it: another grader moves the score with nothing learned
   answer_model?: string | null;    // the model that wrote its answers, and the one that graded them
   grader_model?: string | null;
@@ -230,6 +245,7 @@ export type ExamPace = 'never' | 'slowly' | 'fast';
 export interface ExamRun extends ExamSitting {
   conflicts?: number;
   items: ExamItem[];
+  unanswerable?: ExamOpenItem[];
   cores: ExamCore[];
   seconds: number;
   /** The score on the questions whose answer changes never / slowly / fast; none for sets from before that was asked. */

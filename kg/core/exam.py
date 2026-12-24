@@ -1390,10 +1390,12 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
     """The latest comparison (sit_all), None before the first: {kind, batch, started_at, finished_at, failed: {answerer:
     why it did not sit}, running, interrupted (the KG restarted during it), version, graph: {entities, facts} when it
     sat, answerers: [{answerer, version, score, score_range, answered, partial, open, conflicts, ungraded, total, shown:
-    characters shown per question on average, seconds}] in the order they sat, answer_model / grader_model: who wrote
-    and who graded the answers, versus: [{answerer, graph_ahead, even, graph_behind, lead, lead_range}] — question by
-    question, the graph's points against each baseline's on the same version, and its lead with a 95 % range — cores:
-    [{core, question, scores: {answerer: score}}], tiers: [{tier, scores}]}."""
+    characters shown per question on average, seconds, abstention: on how many of the set's unanswerable questions it
+    said the answer isn't known — apart from the score, None for a set without any}] in the order they sat,
+    answer_model / grader_model: who wrote and who graded the answers, versus: [{answerer, graph_ahead, even,
+    graph_behind, lead, lead_range}] — question by question, the graph's points against each baseline's on the same
+    version, and its lead with a 95 % range — cores: [{core, question, scores: {answerer: score}}], tiers: [{tier,
+    scores}]}."""
     doc = await _setting(db, domain, COMPARED)
     if not doc:
         return None
@@ -1424,6 +1426,7 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
             "answerers": [{"answerer": name, **{k: r.get(k) for k in ("version", "score", "answered", "partial", "open",
                                                                       "conflicts", "total", "seconds")},
                            "score_range": score_range(r["items"]),
+                           "abstention": abstention(r.get("unanswerable")),
                            "ungraded": sum(not x.get("evidence") for x in r["items"]),
                            "shown": round(sum(x.get("shown") or 0 for x in r["items"]) / max(len(r["items"]), 1))}
                           for name, r in sat.items()],
@@ -1475,6 +1478,13 @@ def markdown(c: dict | None) -> str:
         out += [f"| {v['answerer']} | {v['graph_ahead']} | {v['even']} | {v['graph_behind']} | "
                 f"{'–' if v.get('lead') is None else format(v['lead'], '+d')} | "
                 f"{_span(v.get('lead_range'), signed=True)} |" for v in c["versus"]]
+    if any(a.get("abstention") for a in c["answerers"]):
+        out += ["", "Apart from the score: the questions their sources say nobody knows the answer to yet. The right "
+                "answer says so. An answerer shown nothing says that to every one of them, so read this beside its "
+                "score, never alone:", "",
+                "| Answerer | Said it isn't known | Gave an answer | Not graded |", "|---|---:|---:|---:|"]
+        out += [f"| {a['answerer']} | {u['said_unknown']} | {u['total'] - u['said_unknown']} | {u['ungraded']} |"
+                for a in c["answerers"] if (u := a.get("abstention"))]
     names = [a["answerer"] for a in c["answerers"]]
     for title, rows in (("Core question", [(f"{r['core']}. {r['question']}", r["scores"]) for r in c["cores"]]),
                         ("Level", [(r["tier"], r["scores"]) for r in c["tiers"]])):
