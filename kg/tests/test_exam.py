@@ -1685,3 +1685,108 @@ def test_a_null_or_a_bare_year_does_not_cost_the_questions():
     w = exam.Written.model_validate({"question": "q", "answer": "a", "statement": "s",
                                      "as_of": None, "changes": ["fast"]})
     assert w.as_of == "" and w.changes == ""
+
+
+OPEN_PAGE = PAGE + "It remains unknown whether the benefit lasts beyond 18 months."
+QUOTE = "It remains unknown whether the benefit lasts beyond 18 months."
+
+
+@pytest.mark.parametrize("quote, supported, kept", [(QUOTE, True, True), (QUOTE, False, False),
+                                                     ("Nobody knows how long the benefit lasts.", True, False),
+                                                     ("", True, False)])
+async def test_an_open_question_is_kept_only_with_the_sources_words_saying_so(monkeypatch, quote, supported, kept):
+    async def ask(output_type, system, prompt, **kw):
+        return exam.Unsettled(question="Does the benefit last beyond 18 months?", quote=quote)
+
+    async def validate(text, source, statements):
+        return [SimpleNamespace(supported=supported, reliability=0.9)]
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "validate", validate)
+    found = await exam._unsettled("d", "core?", "goal", {"url": FDA, "title": "t", "markdown": OPEN_PAGE})
+    assert [q["quote"] for q in found] == ([quote] if kept else [])
+
+
+async def test_unanswerable_questions_are_graded_on_saying_so_and_scored_apart(monkeypatch, sittings):
+    """An answer to a question nobody knows the answer to is wrong however it reads; "unknown" is right. None of it
+    moves the score."""
+    questions = [{"id": f"u{n}", "core": 1, "question": f"Open {n}?", "quote": QUOTE} for n in (1, 2, 3)]
+    graph = {"Open 2?": [{"uid": "f9", "fact": "The benefit lasts five years."}]}
+    asked = []
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "cores": ["c?"], "questions": [], "unanswerable": questions} if d == "none" else \
+            {"version": 1, "cores": CHARTER["questions"][:1], "questions": QUESTIONS, "unanswerable": questions}
+
+    async def query(db, d, question, k):
+        return {"facts": graph.get(question) or ([{"uid": "f3", "fact": "Unsettled."}] if question == "Open 3?" else [])}
+
+    async def ask(output_type, system, prompt, **kw):
+        asked.append((output_type, prompt))
+        if output_type is str:
+            if "Open 3?" in prompt:
+                raise RuntimeError("model away")
+            return "Five years [1]."
+        return exam.Abstention(said_unknown=False) if output_type is exam.Abstention else Grade(points=2)
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam.kg, "query", query)
+    monkeypatch.setattr(exam, "_ask", ask)
+
+    run = await exam.take(None, "d")
+    assert [x["said_unknown"] for x in run["unanswerable"]] == [True, False, None]   # nothing shown, a claim, no model
+    assert run["abstention"] == {"said_unknown": 1, "total": 2, "ungraded": 1}
+    assert run["total"] == len(QUESTIONS) and len(run["items"]) == len(QUESTIONS)
+    assert "on 1 of 2 questions their sources call open" in await exam.line(None, "d")
+    asked.clear()
+    again = await exam.take(None, "d")
+    assert again["unanswerable"][1]["said_unknown"] is False and again["unanswerable"][1]["facts"] == ["f9"]
+    assert not any("Open 2?" in prompt for _, prompt in asked)                       # shown the same: kept
+
+
+async def test_a_set_keeps_one_open_question_a_core_question_apart_and_holds_its_source_out(stored, monkeypatch):
+    db, docs = stored
+
+    async def get(db, d):
+        return {"charter": CHARTER}
+
+    async def ask(output_type, system, prompt, **kw):
+        if output_type is Plan:
+            return Plan(cores=[])
+        if output_type is Pick:
+            return Pick(picks=[1, 2])
+        if output_type is CoreExam and "blood" in system:   # other questions: none alike the first core's
+            return CoreExam(**{t: Written(question=q, answer="a", statement=q) for t, q in
+                               zip(exam.TIERS, ["Which marker?", "How accurate is plasma testing?", "Who validated it?"])})
+        if output_type is CoreExam:
+            return _Agent.written
+        return exam.Unsettled(question="Does the benefit last beyond 18 months?", quote=QUOTE)
+
+    async def candidates(db, d, queries, taken=frozenset()):
+        core = 1 if "drugs" in queries[0] else 2
+        return [{"title": "t", "url": f"https://a.example/{core}", "snippet": "", "tier": "paper",
+                 "markdown": OPEN_PAGE * 2}]
+
+    async def validate(text, source, statements):
+        return [SimpleNamespace(supported=True, reliability=0.9) for _ in statements]
+
+    async def read_pages(db, d):
+        return {}
+
+    async def sketch(*a):
+        pass
+    monkeypatch.setattr(exam.charter, "get", get)
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "_candidates", candidates)
+    monkeypatch.setattr(exam, "validate", validate)
+    monkeypatch.setattr(exam.kg, "read_pages", read_pages)
+    monkeypatch.setattr(exam, "_sketch_sources", sketch)
+
+    e = await exam.ensure(db, "d")
+    assert [q["id"] for q in e["unanswerable"]] == ["u1", "u2"] and [q["core"] for q in e["unanswerable"]] == [1, 2]
+    assert e["questions"] and not any(q.get("unanswerable") for q in e["questions"])
+    # Its source stays held out even with every scored question from that page dropped.
+    for q in [q for q in e["questions"] if q["source"]["url"] == "https://a.example/1"]:
+        await exam.remove(db, "d", q["id"])
+    assert "https://a.example/1" in await exam.held_out(db, "d")
+    left = await exam.remove(db, "d", "u1")
+    assert [q["id"] for q in left["unanswerable"]] == ["u2"]
+    assert "https://a.example/1" in await exam.held_out(db, "d")     # a replaced version's source stays held out

@@ -110,6 +110,9 @@ running the lab, labeling, or a decision.
     changes (never / slowly / fast); scores per group (2026-12-23)
   - [ ] Unanswerable questions: ones no public source answers, where the right answer is to say so; graded on that,
     scored apart
+    - [x] Written with each set where a source itself says something isn't known, sat and counted apart from the score,
+      in the API and the briefing (2026-12-23)
+    - [ ] Shown in the app beside the score, each with its source's words, and in the comparison with the baselines
   - [ ] False-premise questions: written from a source against a premise it refutes, where the right answer corrects
     the premise; graded on that, scored apart
 - [ ] Past graph snapshots re-sit the same pool: a learning curve

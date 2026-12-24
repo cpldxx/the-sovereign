@@ -323,7 +323,8 @@ async def exam_results(domain: str) -> dict:
     """How much of the research charter the graph can answer: the latest exam score (0-100) with its 95 % range (a
     change inside it may be noise) and the one this exam began with — `change_within_noise`: whether that change is no
     more than the score moved by with nothing learned (`noise_floor`, measured by a resit; null before one: then don't
-    call a small change learning) — each core question's state (answered / partial /
+    call a small change learning) — `abstention`: apart from the score, on how many questions that their sources call
+    open it said the answer isn't known (an empty graph says that to all of them) — each core question's state (answered / partial /
     open) — and, from the practice set, the questions still open (where research should go) and those the graph
     contradicts: none until the practice set has been sat, though the counts
     hold. The exam's own questions are never shown: it only measures.

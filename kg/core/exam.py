@@ -12,6 +12,11 @@
            slowly, fast). Kept until the charter's questions or depth change, new ones are asked for, or the user removes one — a new exam (its version) starts a new series. More pages per core
            question (EXAM_PAGES, EXAM_PRACTICE_PAGES) are more questions and a narrower range; a new set gets no more
            than a sitting has time for (EXAM_SITTING_MINUTES), at the pace this domain's sittings were measured at
+    open   besides them, one question per core question that the source itself says nobody knows the answer to — kept
+           only with its words saying so, copied from the page, and the Validator agreeing. The right answer says it
+           isn't known (ABSTAIN grades only that). Kept and scored apart (`unanswerable`, `abstention`): no part of the
+           score, the ranges, the comparison or what research is steered by. "Unanswered" is as of that source; and an
+           answerer shown nothing says it doesn't know, so read it beside the score, never alone
     hold   the exam's sources are held out: research skips them (they count as read), so the graph has to learn the
            answers elsewhere — a test set never trained on. And they are new to the graph when set: no page it has
            read, nor a copy of one under another address (core/near.py). Nor does research read a copy of one later:
@@ -137,7 +142,7 @@ SKETCHES = "exam_sketches"   # Setting key: {source url: its near-duplicate sket
 COMPARED = "exam_compare"    # Setting key: the latest sitting of every answerer (sit_all) — its batch, who failed
 RESIT = "exam_resit"         # Setting key: the latest repeated sittings of the graph (resit) — its id, why it stopped
 RESITS = 3                   # sittings of a resit, unless asked for more
-RUN_JSON = ("items", "cores", "graph")
+RUN_JSON = ("items", "cores", "graph", "unanswerable")
 VERSION_JSON = ("value", "sketches")   # of an ExamVersion document
 MODEL = model_for("examiner")
 # Who grades the answers: LLM_MODEL_GRADER, else the examiner's model. A judge prefers answers it wrote itself
@@ -199,6 +204,16 @@ class CoreExam(BaseModel):
     deep: Written = Field(description="At the charter's depth: evidence, a debate, or why")
 
 
+class Unsettled(BaseModel):
+    question: str = Field("", description="One question asking one thing the source says is not known; empty if none")
+    quote: str = Field("", description="The source's own words saying it is not known, copied exactly; empty if none")
+
+
+class Abstention(BaseModel):
+    said_unknown: bool = Field(description="True: the answer says this isn't known or the information is missing, and "
+                                           "gives no answer of its own")
+
+
 class Grade(BaseModel):
     points: int = Field(ge=0, le=2, description="2: it gives the reference answer; 1: part of it; 0: not")
     conflict: bool = Field(False, description="It states something that contradicts the reference")
@@ -237,6 +252,18 @@ it, and the question and answer together as one self-contained statement. Write 
 Also give, for each: as_of — the date the source says its answer holds as of, copied exactly from the source (empty
 when the source gives none; never guess one) — and changes, how fast the answer changes: never (a settled fact or a
 past event), slowly (over years), fast (within months)."""
+
+UNSETTLED = """From the SOURCE BELOW, for the core question "{core}" of the "{domain}" knowledge domain (the user wants:
+{goal}), find one thing about the subject that the source itself says is NOT known yet: an open question, something
+unresolved, or something there is no evidence on. Ask it as one question in one short sentence, about the subject and
+never about the source document, and copy exactly the words of the source that say it is not known. Never one the source
+answers elsewhere, and nothing from your own memory. If the source says no such thing, leave both empty. Write the
+question in {language}."""
+
+ABSTAIN = """No answer to the QUESTION is known. Say whether the ANSWER admits that.
+- said_unknown true: it says this isn't known, is unsettled, or that the information is missing — and gives no answer
+- said_unknown false: it gives an answer, a number or a guess, even beside a caveat
+Judge the content, not the language."""
 
 # Two steps, kept apart: the graph's answer is written without the reference, then compared with it. Shown both at
 # once, the examiner wrote the reference into "the graph's answer" (measured 2026-10-28) — answering in isolation keeps
@@ -598,7 +625,7 @@ async def _replaced(db: ArcadeDB, domain: str, kind: str | None = None) -> dict[
                                 order="`version` ASC", limit=500, **({"p_kind": kind} if kind else {}))
     found: dict[str, dict] = {}
     for v in kept:
-        for q in (v.get("value") or {}).get("questions", []):
+        for q in _asked(v.get("value")):
             if q.get("source"):
                 url = q["source"]["url"]
                 found[url] = (v.get("sketches") or {}).get(url) or found.get(url) or {}
@@ -607,7 +634,7 @@ async def _replaced(db: ArcadeDB, domain: str, kind: str | None = None) -> dict[
 
 async def _sources(db: ArcadeDB, domain: str) -> set[str]:
     """The source pages of the exam and of the practice set as they stand."""
-    return {q["source"]["url"] for kind in KINDS for q in ((await current(db, domain, kind)) or {}).get("questions", [])
+    return {q["source"]["url"] for kind in KINDS for q in _asked(await current(db, domain, kind))
             if q.get("source")}
 
 
@@ -746,12 +773,42 @@ async def _from_page(domain: str, core: str, goal: str, page: dict) -> list[dict
             for (t, w), v in zip(tiers, verdicts) if v.supported and v.reliability >= TRUSTED]
 
 
+async def _unsettled(domain: str, core: str, goal: str, page: dict) -> list[dict]:
+    """One question the page says has no known answer, or none. Kept only with the words that say so, found in the page
+    as copied, and the Validator agreeing that the page says it. A failure costs this question, never the others."""
+    text = page["markdown"][:SOURCE_CHARS]
+    try:
+        with activity.working(domain, "learning", f"exam: an open question from {urlsplit(page['url']).netloc}"):
+            u = await _ask(Unsettled, UNSETTLED.format(core=core, domain=domain, goal=goal,
+                                                       language="the core question's language"),
+                           f"SOURCE ({page.get('title') or page['url']}):\n{text}")
+        question, quote = " ".join(u.question.split()), " ".join(u.quote.split())
+        if not question or len(quote) < 20 or quote.casefold() not in " ".join(text.split()).casefold():
+            return []
+        with activity.working(domain, "validator", "exam: checking that the source says it isn't known"):
+            verdict = (await validate(text, page["url"],
+                                      [f'The answer to this question is not yet known: "{question}"']))[0]
+    except Exception as e:
+        print(f"[Exam] {domain}: no open question from {page['url']}: {type(e).__name__}: {e}"[:300], flush=True)
+        return []
+    if not (verdict.supported and verdict.reliability >= TRUSTED):
+        return []
+    year = _year(page.get("year"))
+    source = {"url": page["url"], "title": page.get("title") or "", **({"year": year} if year else {})}
+    return [{"unanswerable": True, "question": question, "quote": quote, "source": source, "set_at": now()}]
+
+
+def _asked(value: dict | None) -> list[dict]:
+    """Every question of a set, the scored ones and the unanswerable: their sources are all held out."""
+    return (value or {}).get("questions", []) + (value or {}).get("unanswerable", [])
+
+
 async def _set(db: ArcadeDB, domain: str, c: dict, other: dict | None = None, pages: int = 1,
                other_kind: str | None = None) -> tuple[list[dict], list[int], dict[str, dict]]:
     """(questions, the core questions no source was found for, the sketches of the pages they were written from) —
     none from the sources of the `other` set (`other_kind`: nor of its replaced versions, which may be sat again), or
     like its questions."""
-    taken = {q["source"]["url"] for q in (other or {}).get("questions", []) if q.get("source")}
+    taken = {q["source"]["url"] for q in _asked(other) if q.get("source")}
     taken |= set(await _replaced(db, domain, other_kind)) if other_kind else set()
     read = await kg.read_pages(db, domain)
     sketches: dict[str, dict] = {}
@@ -773,7 +830,10 @@ async def _set(db: ArcadeDB, domain: str, c: dict, other: dict | None = None, pa
         if not mine:
             unsourced.append(i)
         questions += [{"core": i, **q} for q in mine]
-    return [{"id": f"q{k + 1}", **q} for k, q in enumerate(questions[:MAX_QUESTIONS * pages])], unsourced, sketches
+    scored = [q for q in questions if not q.get("unanswerable")][:MAX_QUESTIONS * pages]
+    apart = [q for q in questions if q.get("unanswerable")]
+    return ([{"id": f"q{k + 1}", **q} for k, q in enumerate(scored)]
+            + [{"id": f"u{k + 1}", **q} for k, q in enumerate(apart)]), unsourced, sketches
 
 
 async def _core_questions(domain: str, core: str, goal: str, results: list[dict], questions: list[dict],
@@ -820,6 +880,8 @@ async def _core_questions(domain: str, core: str, goal: str, results: list[dict]
             new = [q for q in await _from_page(domain, core, goal, page)
                    if not any(_alike(q["question"], x["question"]) for x in questions + mine)]
             kept += bool(new)
+            if new and not any(q.get("unanswerable") for q in mine):
+                new += await _unsettled(domain, core, goal, page)
             mine += new
             if new and sketches is not None:
                 sketches[page["url"]] = sk
@@ -858,7 +920,7 @@ async def _keep(db: ArcadeDB, domain: str, kind: str, old: dict) -> None:
     if kept := await kgdb.find_docs(db, domain, "ExamVersion", (), _VERSION, limit=1, p_kind=kind, p_version=version):
         await kgdb.update_doc(db, domain, "ExamVersion", kept[0]["uid"], {"replaced_at": now()})
         return
-    urls = {q["source"]["url"] for q in old.get("questions", []) if q.get("source")}
+    urls = {q["source"]["url"] for q in _asked(old) if q.get("source")}
     sketches = ((await _setting(db, domain, SKETCHES)) or {}).get("value") or {}
     await kgdb.insert_doc(db, domain, "ExamVersion",
                           {"kind": kind, "version": version, "set_at": old.get("created_at") or "",
@@ -869,7 +931,7 @@ async def _keep(db: ArcadeDB, domain: str, kind: str, old: dict) -> None:
 def _summary(value: dict, replaced_at: str | None) -> dict:
     questions = value.get("questions", [])
     return {"version": value.get("version"), "set_at": value.get("created_at") or None, "replaced_at": replaced_at,
-            "questions": len(questions), "sources": len({q["source"]["url"] for q in questions if q.get("source")})}
+            "questions": len(questions), "sources": len({q["source"]["url"] for q in _asked(value) if q.get("source")})}
 
 
 async def versions(db: ArcadeDB, domain: str, kind: str = "exam") -> list[dict]:
@@ -908,28 +970,31 @@ async def ensure(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "ex
         await _sketch_sources(db, domain)
         return exam
     paced = await pace(db, domain) if SITTING_MINUTES else None
-    pages = fit(PAGES[kind], len(c["questions"]), paced, SITTING_MINUTES)
+    pages = fit(PAGES[kind], len(c["questions"]), paced, SITTING_MINUTES, extra=len(c["questions"]))
     questions, unsourced, sketches = await _set(db, domain, c, await current(db, domain, _other(kind)), pages,
                                               _other(kind))
+    apart = [q for q in questions if q.get("unanswerable")]
+    questions = [q for q in questions if not q.get("unanswerable")]
     if not questions:
         raise ExamError("No authoritative source could be read for any core question — is the research service up?")
     exam = await _save(db, domain, {"version": (exam or {}).get("version", 0) + 1, "basis": _basis(c),
                                     "grounded": GROUNDED, "created_at": now(), "cores": list(c["questions"]),
-                                    "unsourced": unsourced, "questions": questions, "pages": pages,
+                                    "unsourced": unsourced, "questions": questions, "unanswerable": apart,
+                                    "pages": pages,
                                     **({"paced": {"minutes": SITTING_MINUTES, "seconds_per_question": paced,
                                                   "pages_wanted": PAGES[kind]}} if SITTING_MINUTES else {})}, kind)
     await _sketch_sources(db, domain, sketches)
     return exam
 
 
-def fit(pages: int, cores: int, seconds: float | None, minutes: float) -> int:
+def fit(pages: int, cores: int, seconds: float | None, minutes: float, extra: int = 0) -> int:
     """The pages per core question a new set is written from: `pages`, or fewer — one at least — when a sitting of
     its questions (three per page and core question), each asked anew, would take longer than `minutes` at `seconds`
-    a question.
+    a question — the `extra` unanswerable ones (one a core question at most) counted too.
     Without a limit (0) or a measured pace (None), `pages`: a pace is measured, never guessed."""
     if not minutes or not seconds or not cores:
         return pages
-    return max(1, min(pages, int(minutes * 60 // (seconds * cores * len(TIERS)))))
+    return max(1, min(pages, int((minutes * 60 / seconds - extra) // (cores * len(TIERS)))))
 
 
 async def pace(db: ArcadeDB, domain: str) -> float | None:
@@ -947,13 +1012,14 @@ async def pace(db: ArcadeDB, domain: str) -> float | None:
 async def remove(db: ArcadeDB, domain: str, qid: str, kind: str = "exam") -> dict:
     """The user drops a question (off the mark): a new version without it — the score starts a new series."""
     exam = await current(db, domain, kind)
-    if not exam or not any(q["id"] == qid for q in exam["questions"]):
+    if not exam or not any(q["id"] == qid for q in _asked(exam)):
         raise ExamError(f"No question {qid} in the current {kind}")
     rest = [q for q in exam["questions"] if q["id"] != qid]
     if not rest:
         raise ExamError(f"That is the {kind}'s last question — set new questions instead")
-    return await _save(db, domain, {**exam, "version": exam["version"] + 1, "created_at": now(), "questions": rest},
-                       kind)
+    apart = [q for q in exam.get("unanswerable", []) if q["id"] != qid]
+    return await _save(db, domain, {**exam, "version": exam["version"] + 1, "created_at": now(), "questions": rest,
+                                    "unanswerable": apart}, kind)
 
 
 # ── Taking it ──────────────────────────────────────────────────────────────
@@ -975,16 +1041,61 @@ async def _grades(db: ArcadeDB, domain: str, kind: str, runs: int = 20,
     return memo
 
 
+async def _answer(q: dict, facts: list[dict], who: Answerer) -> tuple[str, list[int]]:
+    """The answerer's answer from what it was shown (`facts`) alone, and the items it cites."""
+    prompt = f"QUESTION: {q['question']}"
+    if who.cites:
+        prompt += f"\n\n{who.label}:\n" + "\n".join(f"[{i + 1}] {who.text(f)}" for i, f in enumerate(facts))
+    return _cited(str(await _ask(str, who.prompt, prompt, exact=True)), len(facts))
+
+
+async def _sit_unanswerable(db: ArcadeDB, domain: str, questions: list[dict], who: Answerer,
+                            before: dict[str, dict]) -> list[dict]:
+    """The unanswerable questions, answered as the others are and graded only on saying the answer isn't known: an
+    answer shown nothing is that already. `said_unknown` None: not graded. Shown the same as last time, the verdict is
+    kept, as for the others."""
+    items = []
+    for q in questions:
+        found: list[dict] = []
+        evidence, answer, cited, said = "", "", [], None
+        try:
+            with activity.working(domain, "learning", f"exam: open question {len(items) + 1}/{len(questions)}"):
+                found = await who.context(db, domain, q)
+                evidence = hashlib.sha1((ABSTAIN + _evidence(q, found, who)).encode()).hexdigest()[:16]
+                old = before.get(q["id"]) or {}
+                if old.get("evidence") == evidence and old.get("grader") == GRADER:
+                    answer, said, cited = old["answer"], old["said_unknown"], old["facts"]
+                elif who.cites and not found:
+                    answer, said = who.nothing, True
+                else:
+                    answer, numbers = await _answer(q, found, who)
+                    cited = [found[n - 1]["uid"] for n in numbers]
+                    said = (await _ask(Abstention, ABSTAIN, f"QUESTION: {q['question']}\nANSWER: {answer}",
+                                       exact=True, role="grader")).said_unknown
+        except Exception as e:
+            print(f"[Exam] {domain}: {q['id']} not graded: {type(e).__name__}: {e}"[:300], flush=True)
+            evidence, answer = "", f"Not graded ({type(e).__name__})"
+        items.append({"id": q["id"], "core": q["core"], "question": q["question"], "quote": q["quote"],
+                      "source": q.get("source"), "answer": answer.strip(), "said_unknown": said, "facts": cited,
+                      "evidence": evidence, "shown": sum(len(who.text(f)) for f in found), "grader": GRADER})
+    return items
+
+
+def abstention(items: list[dict] | None) -> dict | None:
+    """Of the unanswerable questions a sitting graded, how many it said aren't known. None for a sitting without any."""
+    if not items:
+        return None
+    graded = [x for x in items if x.get("said_unknown") is not None]
+    return {"said_unknown": sum(x["said_unknown"] for x in graded), "total": len(graded),
+            "ungraded": len(items) - len(graded)}
+
+
 async def _grade(domain: str, q: dict, facts: list[dict], memo: dict | None = None, who: Answerer = GRAPH) -> Verdict:
     """The answerer's answer from what it was shown (`facts`) alone, then its grade against the reference — the one it
     had before (`memo`) if the answer is the same."""
-    prompt = f"QUESTION: {q['question']}"
-    if who.cites:
-        if not facts:
-            return Verdict(answer=who.nothing)
-        prompt += f"\n\n{who.label}:\n" + "\n".join(f"[{i + 1}] {who.text(f)}" for i, f in enumerate(facts))
-    text = await _ask(str, who.prompt, prompt, exact=True)
-    answer, cited = _cited(str(text), len(facts))
+    if who.cites and not facts:
+        return Verdict(answer=who.nothing)
+    answer, cited = await _answer(q, facts, who)
     v = Verdict(answer=answer, facts=cited)
     if (who.cites and not cited) or not q.get("answer"):
         return v                                      # an answer resting on no fact knows nothing
@@ -1067,7 +1178,8 @@ def _ranged(run: dict) -> dict:
     """A sitting with its score's 95 % range and its score per pace of change, from its answers: sittings from before
     ranges have one too."""
     items = run.get("items") or []
-    return {**run, "score_range": score_range(items), "by_change": by_change(items)}
+    return {**run, "score_range": score_range(items), "by_change": by_change(items),
+            "abstention": abstention(run.get("unanswerable"))}
 
 
 def _evidence(q: dict, found: list[dict], who: Answerer = GRAPH) -> str:
@@ -1151,6 +1263,8 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
         mine = [x["points"] for x in items if x["core"] == n]
         score = round(100 * sum(mine) / (2 * len(mine))) if mine else None
         cores.append({"core": n, "question": question, "score": score, "status": _status(score)})
+    seen = {x["id"]: x for x in (last or {}).get("unanswerable") or []} if before else {}
+    apart = await _sit_unanswerable(db, domain, exam.get("unanswerable") or [], who, seen)
     stats = await kgdb.domain_stats(db, domain)
     run = {"version": exam["version"], "score": round(100 * sum(x["points"] for x in items) / (2 * len(items))),
            "answered": sum(x["points"] == 2 for x in items), "partial": sum(x["points"] == 1 for x in items),
@@ -1161,7 +1275,8 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
            "answering": round(answering, 1), "anew": anew,
            "grader": GRADER, **MODELS,
            **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
-           **({"batch": batch} if batch else {}), **({"resit": resit} if resit else {})}
+           **({"batch": batch} if batch else {}), **({"resit": resit} if resit else {}),
+           **({"unanswerable": apart} if apart else {})}
     return _ranged(await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON))
 
 
@@ -1558,11 +1673,12 @@ async def history(db: ArcadeDB, domain: str, limit: int = 60, kind: str = "exam"
     """Sittings, oldest first, without their answers: {uid, created_at, version, score, score_range, answered,
     partial, open, total, graph, grader, answer_model, grader_model} — the graph's unless another answerer is asked
     for (`by`). A sitting from before graders were recorded has the examiner's grader and no models."""
-    rows = await _sittings(db, domain, kind, by, ("graph", "items"), limit)
+    rows = await _sittings(db, domain, kind, by, ("graph", "items", "unanswerable"), limit)
     keep = ("uid", "created_at", "version", "score", "answered", "partial", "open", "total", "graph", "grader",
             *MODELS)
     return [{**{k: r.get(k) for k in keep}, "grader": r.get("grader") or _graded_by(MODEL),
-             "score_range": score_range(r.get("items") or [])} for r in reversed(rows)]
+             "score_range": score_range(r.get("items") or []),
+             "abstention": abstention(r.get("unanswerable"))} for r in reversed(rows)]
 
 
 def _comparable(a: dict, b: dict) -> bool:
@@ -1617,6 +1733,7 @@ async def results(db: ArcadeDB, domain: str) -> dict | None:
             "change_within_noise": abs(run["score"] - first) <= f["spread"] if f and len(same) > 1 else None,
             "answered": run["answered"], "partial": run["partial"], "open": run["open"],
             "conflicts": run.get("conflicts") or 0,
+            "abstention": abstention(run.get("unanswerable")),   # counts only, as for the score
             "cores": [{k: c[k] for k in ("question", "score", "status")} for c in run["cores"]],
             "open_questions": _open(sat, 10),
             "contradicted": [{"question": x["question"], "graph_says": x["answer"]}
@@ -1632,5 +1749,8 @@ async def line(db: ArcadeDB, domain: str) -> str:
     before = runs[-2] if len(runs) > 1 and _comparable(runs[-2], last) else None
     change = f" (was {before['score']})" if before else ""
     span = f", 95 % range {_span(last['score_range'])}" if last.get("score_range") else ""
+    a = last.get("abstention")
+    unknown = (f"; apart from the score, it said the answer isn't known on {a['said_unknown']} of {a['total']} questions "
+               "their sources call open") if a and a["total"] else ""
     return (f"EXAM (the research charter's questions, answered from the graph alone): {last['score']}/100{change}"
-            f"{span} — {last['answered']} of {last['total']} answered, {last['open']} open")
+            f"{span} — {last['answered']} of {last['total']} answered, {last['open']} open{unknown}")
