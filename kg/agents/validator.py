@@ -51,8 +51,11 @@ _agent = Agent(MODEL, name="validator", model_settings=model_settings("validator
                system_prompt=SYSTEM, output_type=Verdicts, retries=3)
 
 
+UNJUDGED = "not validated"   # the reason of a verdict the Validator never gave
+
+
 def _unjudged(i: int) -> FactVerdict:
-    return FactVerdict(index=i, supported=False, reliability=0.0, reason="not validated")
+    return FactVerdict(index=i, supported=False, reliability=0.0, reason=UNJUDGED)
 
 
 async def judge(text: str, source: str, facts: list[str]) -> list[FactVerdict] | None:

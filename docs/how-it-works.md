@@ -102,6 +102,12 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   steered by. Read the count beside the score: an empty graph says "I don't know" to everything. "Not known" is as of
   that source, so another may have answered it since. Sets from before this have none. Dropping one makes a new
   version of the set, as dropping any question does.
+  And up to one question per core question that rests on a false premise: it takes for granted a claim the source
+  refutes. It is kept only with the source's words against the claim (found in the page as copied), and when the
+  Validator finds that the page states the correction, makes the claim untrue, and doesn't state the claim itself. The
+  answerer isn't told. The right answer corrects the premise (`corrected`); one that goes along with it is `misled`; one
+  that only says the information is missing is neither, and so is a correction that cites nothing it was shown. Counted
+  apart too (`false_premise` and `premises` in the API, one line in the briefing), never in the score.
   The exam only measures. A second set, the practice set, is written the same way from other sources (held out too)
   and sat before the exam in every cycle: its open questions are the next cycle's first research, never the exam's.
   When a new version replaces the exam (the charter's questions changed, new questions were asked for, one was
@@ -142,7 +148,7 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   More questions narrow the score's range and lengthen a sitting: `EXAM_PAGES` and `EXAM_PRACTICE_PAGES` set the pages
   each core question's questions are written from (1 to 6, three questions a page; 3 and 2 by default), for the next
   set — the current one stays as it was set. `EXAM_SITTING_MINUTES` (0: no limit) is the time a sitting may take: a
-  new set then gets no more pages than fit it (the unanswerable questions counted too), at the seconds a question
+  new set then gets no more pages than fit it (the questions apart from the score counted too), at the seconds a question
   took at the slowest recent sitting of this domain, counting only the questions the model answered and graded anew (a kept verdict or a question the graph
   found nothing for takes no time to speak of). Until a sitting has measured it the pages asked for are used; a pace
   is measured, never guessed. The set records its `pages` and, with a limit, what the limit made of them (`paced`).

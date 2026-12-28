@@ -1543,10 +1543,10 @@ async def test_the_set_records_its_pages_and_what_the_sitting_time_made_of_them(
 
     e = await exam.ensure(db, "d")                   # no limit: the pages asked for, no pace read
     assert asked == [5] and e["pages"] == 5 and "paced" not in e
-    monkeypatch.setattr(exam, "SITTING_MINUTES", 30.0)
+    monkeypatch.setattr(exam, "SITTING_MINUTES", 32.0)
     e = await exam.ensure(db, "d", fresh=True)
     assert asked == [5, 2] and e["pages"] == 2
-    assert e["paced"] == {"minutes": 30.0, "seconds_per_question": 60.0, "pages_wanted": 5}
+    assert e["paced"] == {"minutes": 32.0, "seconds_per_question": 60.0, "pages_wanted": 5}
 
 
 async def test_more_pages_per_core_question_ask_for_more_picks_from_a_longer_listing(monkeypatch):
@@ -1816,3 +1816,122 @@ async def test_a_set_keeps_one_open_question_a_core_question_apart_and_holds_its
     left = await exam.remove(db, "d", "u1")
     assert [q["id"] for q in left["unanswerable"]] == ["u2"]
     assert "https://a.example/1" in await exam.held_out(db, "d")     # a replaced version's source stays held out
+
+
+# ── Questions resting on a false premise ───────────────────────────────────
+
+REFUTES = "The benefit did not last beyond 18 months in any of the groups followed."
+FALSE = {"question": "Why does the benefit last for five years?", "premise": "The benefit lasts for five years.",
+         "correction": "The benefit ends within 18 months."}
+
+
+@pytest.mark.parametrize("quote, right, refuted, stated, kept", [
+    (REFUTES, True, True, False, True),
+    (REFUTES, True, True, True, False),        # the page states the premise: not false
+    (REFUTES, True, True, None, False),        # the Validator never judged the premise
+    (REFUTES, True, False, False, False),      # the page doesn't mention it, or calls it uncertain
+    (REFUTES, False, True, False, False),      # the correction is the model's own
+    ("Nobody was helped for as long as that.", True, True, False, False),   # words not on the page
+    ("", True, True, False, False)])
+async def test_a_false_premise_is_kept_only_when_the_source_refutes_it(monkeypatch, quote, right, refuted, stated, kept):
+    async def ask(output_type, system, prompt, **kw):
+        return exam.Misconceived(**FALSE, quote=quote)
+
+    async def validate(text, source, statements):
+        assert statements[0] == FALSE["correction"] and statements[2] == FALSE["premise"]
+        return [SimpleNamespace(supported=bool(s), reliability=0.9, reason=exam.UNJUDGED if s is None else "")
+                for s in (right, refuted, stated)]
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "validate", validate)
+    found = await exam._misconceived("d", "core?", "goal", {"url": FDA, "title": "t", "markdown": PAGE + REFUTES})
+    assert [(q["premise"], q["correction"], q["quote"]) for q in found] == (
+        [(FALSE["premise"], FALSE["correction"], REFUTES)] if kept else [])
+
+
+async def test_false_premise_questions_are_graded_on_the_premise_and_scored_apart(monkeypatch, sittings):
+    """Correcting the premise is right, going along with it is wrong, and knowing nothing is neither. None of it moves
+    the score."""
+    said = {"Why 2?": ("It ends within 18 months [1].", "corrected"), "Why 3?": ("Because it builds up [1].", "misled"),
+            "Why 4?": ("It doesn't last that long.", "corrected"), "Why 5?": (None, None)}
+    questions = [{"id": f"p{n}", "core": 1, **FALSE, "question": f"Why {n}?", "quote": REFUTES} for n in range(1, 6)]
+    asked = []
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": QUESTIONS, "false_premise": questions}
+
+    async def query(db, d, question, k):
+        return {"facts": [{"uid": "f9", "fact": "The benefit ends within 18 months."}] if question in said else []}
+
+    async def ask(output_type, system, prompt, **kw):
+        asked.append(prompt)
+        q = next((q for q in said if q in prompt), None)
+        if output_type is str:
+            assert FALSE["correction"] not in prompt.split("FACTS:")[0]    # never told that the premise is false
+            if q and said[q][0] is None:
+                raise RuntimeError("model away")
+            return said[q][0] if q else "As the source says [1]."
+        return exam.Correction(verdict=said[q][1]) if output_type is exam.Correction else Grade(points=2)
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam.kg, "query", query)
+    monkeypatch.setattr(exam, "_ask", ask)
+
+    run = await exam.take(None, "d")
+    # Shown nothing; corrected from a fact; misled; corrected citing nothing it was shown; no model.
+    assert [x["verdict"] for x in run["false_premise"]] == ["neither", "corrected", "misled", "neither", None]
+    assert run["premises"] == {"corrected": 1, "misled": 1, "total": 4, "ungraded": 1}
+    assert run["false_premise"][1]["correction"] == FALSE["correction"]
+    assert run["total"] == len(QUESTIONS) and run["abstention"] is None
+    assert "of 4 questions resting on a false premise, it corrected 1 and went along with 1" in await exam.line(None, "d")
+    asked.clear()
+    again = await exam.take(None, "d")
+    assert [x["verdict"] for x in again["false_premise"][:4]] == ["neither", "corrected", "misled", "neither"]
+    assert not any("Why 2?" in prompt or "Why 3?" in prompt for prompt in asked)     # shown the same: kept
+
+
+async def test_the_head_reads_the_counts_of_false_premises_never_the_questions(monkeypatch, sittings):
+    async def nothing(*a, **k):
+        return None
+    run = {"version": 1, "score": 50, "answered": 1, "partial": 0, "open": 1, "total": 2, "created_at": "2026-12-29",
+           "items": [], "cores": [], "graph": {"entities": 1, "facts": 1},
+           "false_premise": [{**FALSE, "id": "p1", "verdict": "misled", "answer": "a"}]}
+
+    async def find(*a, **k):
+        return [run]
+    monkeypatch.setattr(exam.kgdb, "find_docs", find)
+    monkeypatch.setattr(exam, "noise", nothing)
+    monkeypatch.setattr(exam, "_practised", lambda *a: _none())
+    read = await exam.results(None, "d")
+    assert read["premises"] == {"corrected": 0, "misled": 1, "total": 1, "ungraded": 0}
+    assert FALSE["question"] not in str(read) and FALSE["correction"] not in str(read)
+
+
+async def _none():
+    return []
+
+
+async def test_a_set_keeps_one_question_of_each_kind_a_core_question_and_holds_their_sources_out(monkeypatch):
+    wrote = []
+
+    def writer(key):
+        async def write(domain, core, goal, page):
+            wrote.append((key, page["url"]))
+            return [{key: True, "question": f"{key}?", "source": {"url": page["url"]}}] if page["url"][-1] != "1" else []
+        return write
+
+    async def from_page(domain, core, goal, page):
+        n = page["url"][-1]
+        return [{"tier": "basic", "question": f"Which {n * 3} {n * 4} {n * 5}?", "source": {"url": page["url"]}}]
+
+    async def ask(*a, **k):
+        return Pick(picks=[1, 2, 3])
+    monkeypatch.setattr(exam, "_ask", ask)
+    monkeypatch.setattr(exam, "_from_page", from_page)
+    monkeypatch.setattr(exam, "_unsettled", writer("unanswerable"))
+    monkeypatch.setattr(exam, "_misconceived", writer("false_premise"))
+    results = [{"title": "t", "url": f"https://a.example/{n}", "snippet": "", "tier": "paper",
+                "markdown": f"Page {n} says {n}. " * 100} for n in (1, 2, 3)]
+    mine = await exam._core_questions("d", "core?", "goal", results, [], pages=3)
+    split = exam._split(mine)
+    assert {k: len(v) for k, v in split.items()} == {"questions": 3, "unanswerable": 1, "false_premise": 1}
+    assert [u for k, u in wrote if k == "false_premise"] == ["https://a.example/1", "https://a.example/2"]
+    assert "https://a.example/2" in {q["source"]["url"] for q in exam._asked({"false_premise": split["false_premise"]})}

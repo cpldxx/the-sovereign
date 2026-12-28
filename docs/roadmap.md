@@ -116,6 +116,10 @@ running the lab, labeling, or a decision.
       (2026-12-24)
   - [ ] False-premise questions: written from a source against a premise it refutes, where the right answer corrects
     the premise; graded on that, scored apart
+    - [x] Written with each set where a source refutes a plausible claim, sat and counted apart from the score, in the
+      API and the briefing (2026-12-29)
+    - [ ] Shown in the app beside the score, each with its premise and its source's words, and in the comparison with
+      the baselines
 - [ ] Past graph snapshots re-sit the same pool: a learning curve
 - [ ] *(owner)* Grade a sample of answers by hand
 
