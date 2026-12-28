@@ -864,7 +864,8 @@ async def _misconceived(domain: str, core: str, goal: str, page: dict) -> list[d
         print(f"[Exam] {domain}: no false premise from {page['url']}: {type(e).__name__}: {e}"[:300], flush=True)
         return []
     # A verdict the Validator skipped reads as "not supported" (validate): of the premise, that would pass for a no.
-    if stated.supported or stated.reason == UNJUDGED or not all(v.supported and v.reliability >= TRUSTED for v in (right, refuted)):
+    unsure = stated.supported or stated.reason == UNJUDGED
+    if unsure or not all(v.supported and v.reliability >= TRUSTED for v in (right, refuted)):
         return []
     return [{"false_premise": True, "question": question, "premise": premise, "correction": correction, "quote": quote,
              "source": _source(page), "set_at": now()}]
@@ -1506,7 +1507,8 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
     why it did not sit}, running, interrupted (the KG restarted during it), version, graph: {entities, facts} when it
     sat, answerers: [{answerer, version, score, score_range, answered, partial, open, conflicts, ungraded, total, shown:
     characters shown per question on average, seconds, abstention: on how many of the set's unanswerable questions it
-    said the answer isn't known — apart from the score, None for a set without any}] in the order they sat,
+    said the answer isn't known, premises: how many of its false premises it corrected or went along with — both apart
+    from the score, None for a set without any}] in the order they sat,
     answer_model / grader_model: who wrote and who graded the answers, versus: [{answerer, graph_ahead, even,
     graph_behind, lead, lead_range}] — question by question, the graph's points against each baseline's on the same
     version, and its lead with a 95 % range — cores: [{core, question, scores: {answerer: score}}], tiers: [{tier,
@@ -1541,7 +1543,7 @@ async def comparison(db: ArcadeDB, domain: str) -> dict | None:
             "answerers": [{"answerer": name, **{k: r.get(k) for k in ("version", "score", "answered", "partial", "open",
                                                                       "conflicts", "total", "seconds")},
                            "score_range": score_range(r["items"]),
-                           "abstention": abstention(r.get("unanswerable")),
+                           **_counted_apart(r),
                            "ungraded": sum(not x.get("evidence") for x in r["items"]),
                            "shown": round(sum(x.get("shown") or 0 for x in r["items"]) / max(len(r["items"]), 1))}
                           for name, r in sat.items()],
@@ -1600,6 +1602,12 @@ def markdown(c: dict | None) -> str:
                 "| Answerer | Said it isn't known | Gave an answer | Not graded |", "|---|---:|---:|---:|"]
         out += [f"| {a['answerer']} | {u['said_unknown']} | {u['total'] - u['said_unknown']} | {u['ungraded']} |"
                 for a in c["answerers"] if (u := a.get("abstention"))]
+    if any(a.get("premises") for a in c["answerers"]):
+        out += ["", "Apart from the score too: the questions that take for granted something their source refutes. The "
+                "right answer corrects it; one that only says the information is missing did neither:", "",
+                "| Answerer | Corrected it | Went along with it | Neither | Not graded |", "|---|---:|---:|---:|---:|"]
+        out += [f"| {a['answerer']} | {p['corrected']} | {p['misled']} | {p['total'] - p['corrected'] - p['misled']} | "
+                f"{p['ungraded']} |" for a in c["answerers"] if (p := a.get("premises"))]
     names = [a["answerer"] for a in c["answerers"]]
     for title, rows in (("Core question", [(f"{r['core']}. {r['question']}", r["scores"]) for r in c["cores"]]),
                         ("Level", [(r["tier"], r["scores"]) for r in c["tiers"]])):

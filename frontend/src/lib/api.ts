@@ -200,6 +200,22 @@ export interface ExamOpenItem {
 /** Of the unanswerable questions a sitting graded, how many it said aren't known. */
 export interface ExamAbstention { said_unknown: number; total: number; ungraded: number }
 
+/** A question that takes for granted something its source refutes: graded only on correcting it, apart from the score. */
+export interface ExamPremiseItem {
+  id: string;
+  core: number;
+  question: string;
+  premise: string;                // the false claim the question takes for granted
+  correction: string;             // what the source says instead
+  quote: string;                  // the source's own words against it
+  source: { url: string; title: string; year?: number } | null;
+  answer: string;                 // from the graph's facts only
+  verdict?: 'corrected' | 'misled' | 'neither' | null;   // null: not graded
+}
+
+/** Of the false-premise questions a sitting graded: corrected, gone along with (misled); the rest did neither. */
+export interface ExamPremises { corrected: number; misled: number; total: number; ungraded: number }
+
 export interface ExamCore {
   core: number;
   question: string;
@@ -221,6 +237,7 @@ export interface ExamSitting {
   total: number;
   graph: { entities: number; facts: number };
   abstention?: ExamAbstention | null;   // apart from the score; null for a set without such questions
+  premises?: ExamPremises | null;       // the same
   grader?: string;                 // who graded it: another grader moves the score with nothing learned
   answer_model?: string | null;    // the model that wrote its answers, and the one that graded them
   grader_model?: string | null;
@@ -246,6 +263,7 @@ export interface ExamRun extends ExamSitting {
   conflicts?: number;
   items: ExamItem[];
   unanswerable?: ExamOpenItem[];
+  false_premise?: ExamPremiseItem[];
   cores: ExamCore[];
   seconds: number;
   /** The score on the questions whose answer changes never / slowly / fast; none for sets from before that was asked. */

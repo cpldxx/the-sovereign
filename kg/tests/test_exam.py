@@ -1905,6 +1905,30 @@ async def test_the_head_reads_the_counts_of_false_premises_never_the_questions(m
     assert FALSE["question"] not in str(read) and FALSE["correction"] not in str(read)
 
 
+async def test_the_comparison_counts_apart_who_corrected_a_false_premise(monkeypatch, compared, sittings):
+    """The graph, shown a fact, goes along with the premise; the baseline, shown nothing, does neither."""
+    apart = [{"id": "p1", "core": 1, **FALSE, "quote": REFUTES}]
+
+    async def ensure(db, d, fresh, kind):
+        return {"version": 1, "cores": CHARTER["questions"][:1], "questions": QUESTIONS, "false_premise": apart}
+
+    async def ask(output_type, system, prompt, **kw):
+        if output_type is str:
+            return "As the source says [1]."
+        return exam.Correction(verdict="misled") if output_type is exam.Correction else Grade(points=2)
+    monkeypatch.setattr(exam, "ensure", ensure)
+    monkeypatch.setattr(exam, "_ask", ask)
+
+    c = await exam.sit_all(None, "d")
+    assert {a["answerer"]: a["premises"] for a in c["answerers"]} == {
+        "graph": {"corrected": 0, "misled": 1, "total": 1, "ungraded": 0},
+        "pages": {"corrected": 0, "misled": 0, "total": 1, "ungraded": 0}}
+    md = exam.markdown(c)
+    assert "| graph | 0 | 1 | 0 | 0 |" in md and "| pages | 0 | 0 | 1 | 0 |" in md
+    plain = {**c, "answerers": [{**a, "premises": None} for a in c["answerers"]]}
+    assert "Went along with it" not in exam.markdown(plain)      # a set without such questions: no such table
+
+
 async def _none():
     return []
 

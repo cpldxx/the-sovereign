@@ -103,23 +103,23 @@ running the lab, labeling, or a decision.
     (1-6 pages per core question, three questions a page; defaults unchanged at 3 and 2) for the next set, cut to what
     fits `EXAM_SITTING_MINUTES` at the pace this domain's sittings were measured at (2026-12-20)
   - [ ] *(owner)* Raise `EXAM_PAGES` on a real domain once a sitting has measured its pace, and set new questions
-- [ ] Questions carry dates; false-premise and unanswerable questions
+- [x] Questions carry dates; false-premise and unanswerable questions (2026-12-29)
   - [x] Each question carries when it was written and, for a paper, the year its source was published; shown beside
     the source in the app (2026-12-21)
   - [x] The date a reference answer holds as of, read from the source where it says one, and how fast the answer
     changes (never / slowly / fast); scores per group (2026-12-23)
-  - [ ] Unanswerable questions: ones no public source answers, where the right answer is to say so; graded on that,
-    scored apart
+  - [x] Unanswerable questions: ones no public source answers, where the right answer is to say so; graded on that,
+    scored apart (2026-12-24)
     - [x] Written with each set where a source itself says something isn't known, sat and counted apart from the score,
       in the API and the briefing (2026-12-23)
     - [x] Shown in the app beside the score, each with its source's words, and in the comparison with the baselines
       (2026-12-24)
-  - [ ] False-premise questions: written from a source against a premise it refutes, where the right answer corrects
-    the premise; graded on that, scored apart
+  - [x] False-premise questions: written from a source against a premise it refutes, where the right answer corrects
+    the premise; graded on that, scored apart (2026-12-29)
     - [x] Written with each set where a source refutes a plausible claim, sat and counted apart from the score, in the
       API and the briefing (2026-12-29)
-    - [ ] Shown in the app beside the score, each with its premise and its source's words, and in the comparison with
-      the baselines
+    - [x] Shown in the app beside the score, each with its premise and its source's words, and in the comparison with
+      the baselines (2026-12-29)
 - [ ] Past graph snapshots re-sit the same pool: a learning curve
 - [ ] *(owner)* Grade a sample of answers by hand
 

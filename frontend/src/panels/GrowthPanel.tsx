@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronRight, Circle, CircleDashed, CircleDot, ExternalLink, Loader2, Play, TriangleAlert, X } from 'lucide-react';
-import { kg, type ExamCore, type ExamItem, type ExamOpenItem, type ExamSitting, type ExamState } from '../lib/api';
+import { kg, type ExamCore, type ExamItem, type ExamOpenItem, type ExamPremiseItem, type ExamSitting, type ExamState } from '../lib/api';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const when = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -162,17 +162,38 @@ function Core({ core, items, onRemove }: { core: ExamCore; items: ExamItem[]; on
   );
 }
 
-/** A question its source says nobody knows the answer to: the source's words saying so, what the graph answered, and
- * whether that said it isn't known — the only thing it is graded on. */
+/** A question its source says nobody knows the answer to, graded only on saying it isn't known. */
 function OpenQuestion({ item: x, onRemove }: { item: ExamOpenItem; onRemove?: (id: string) => void }) {
-  const verdict = x.said_unknown == null ? 'not graded' : x.said_unknown ? 'said it isn’t known' : 'gave an answer';
+  return <ApartQuestion item={x} right={!!x.said_unknown} onRemove={onRemove}
+    verdict={x.said_unknown == null ? null : x.said_unknown ? 'said it isn’t known' : 'gave an answer'} />;
+}
+
+const PREMISE_VERDICTS = { corrected: 'corrected it', misled: 'went along with it', neither: 'did neither' };
+
+/** A question that takes for granted something its source refutes, graded only on correcting it. */
+function PremiseQuestion({ item: x, onRemove }: { item: ExamPremiseItem; onRemove?: (id: string) => void }) {
+  return (
+    <ApartQuestion item={x} right={x.verdict === 'corrected'} onRemove={onRemove}
+      verdict={x.verdict ? PREMISE_VERDICTS[x.verdict] : null}>
+      <p className="text-[11.5px] leading-snug text-faint"><span className="text-dim">Takes for granted:</span> {x.premise}</p>
+      <p className="text-[11.5px] leading-snug text-faint"><span className="text-dim">In fact:</span> {x.correction}</p>
+    </ApartQuestion>
+  );
+}
+
+/** A question counted apart from the score: its source's words, what the graph answered and the one thing that is graded
+ * on (`verdict`; null: not graded). */
+function ApartQuestion({ item: x, right, verdict, onRemove, children }: {
+  item: ExamOpenItem | ExamPremiseItem; right: boolean; verdict: string | null; onRemove?: (id: string) => void; children?: ReactNode;
+}) {
   return (
     <li className="flex gap-2">
-      <span className="flex shrink-0 pt-1" title={verdict}>
-        <span className={`h-1.5 w-1.5 rounded-full ${x.said_unknown ? 'bg-accent' : 'border border-line-2'}`} />
+      <span className="flex shrink-0 pt-1" title={verdict ?? 'not graded'}>
+        <span className={`h-1.5 w-1.5 rounded-full ${right ? 'bg-accent' : 'border border-line-2'}`} />
       </span>
       <div className="min-w-0 flex-1 space-y-0.5">
         <p className="leading-snug text-dim">{x.question}</p>
+        {children}
         <p className="text-[11.5px] leading-snug text-faint">
           <span className="text-dim">Source says:</span> “{x.quote}”
           {x.source && (
@@ -181,7 +202,7 @@ function OpenQuestion({ item: x, onRemove }: { item: ExamOpenItem; onRemove?: (i
           )}
         </p>
         <p className="text-[11.5px] leading-snug text-faint">
-          <span className="text-dim">Graph says:</span> {x.answer}{x.said_unknown != null && <span className="text-dim"> — {verdict}</span>}
+          <span className="text-dim">Graph says:</span> {x.answer}{verdict && <span className="text-dim"> — {verdict}</span>}
         </p>
       </div>
       {onRemove && (
@@ -330,6 +351,13 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
                 {run.abstention.ungraded > 0 && ` (${run.abstention.ungraded} not graded)`}.
               </p>
             )}
+            {!!run.premises?.total && (
+              <p className="text-[10.5px] leading-snug text-faint">
+                Apart from the score: of {run.premises.total} question{run.premises.total === 1 ? '' : 's'} resting on a false
+                premise, it corrected {run.premises.corrected} and went along with {run.premises.misled}
+                {run.premises.ungraded > 0 && ` (${run.premises.ungraded} not graded)`}.
+              </p>
+            )}
             {noise ? (
               <p className="text-[10.5px] leading-snug text-faint">
                 With nothing learned, the score moved by up to {noise.spread} point{noise.spread === 1 ? '' : 's'} ({noise.sittings} sittings
@@ -398,6 +426,19 @@ export function GrowthPanel({ domain, editable, version }: { domain: string; edi
                 </p>
                 <ul className="space-y-2.5">
                   {run.unanswerable.map(x => <OpenQuestion key={x.id} item={x}
+                    onRemove={editable && !state.running && run.version === state.exam?.version ? id => void remove(id) : undefined} />)}
+                </ul>
+              </div>
+            )}
+            {!!run.false_premise?.length && (
+              <div className="space-y-2 pt-2">
+                <div className="font-mono text-[10px] tracking-widest text-faint uppercase">False premise</div>
+                <p className="text-[10.5px] leading-snug text-faint">
+                  Questions that take for granted something their source refutes. The right answer corrects it; they are counted
+                  apart and never enter the score.
+                </p>
+                <ul className="space-y-2.5">
+                  {run.false_premise.map(x => <PremiseQuestion key={x.id} item={x}
                     onRemove={editable && !state.running && run.version === state.exam?.version ? id => void remove(id) : undefined} />)}
                 </ul>
               </div>

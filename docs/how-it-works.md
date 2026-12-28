@@ -107,7 +107,8 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   Validator finds that the page states the correction, makes the claim untrue, and doesn't state the claim itself. The
   answerer isn't told. The right answer corrects the premise (`corrected`); one that goes along with it is `misled`; one
   that only says the information is missing is neither, and so is a correction that cites nothing it was shown. Counted
-  apart too (`false_premise` and `premises` in the API, one line in the briefing), never in the score.
+  apart too (`false_premise` and `premises` in the API, one line in the briefing; in Briefing › Growth a line under the score
+  and each question with its premise, its source's words and the graph's answer), never in the score.
   The exam only measures. A second set, the practice set, is written the same way from other sources (held out too)
   and sat before the exam in every cycle: its open questions are the next cycle's first research, never the exam's.
   When a new version replaces the exam (the charter's questions changed, new questions were asked for, one was
@@ -132,7 +133,8 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   other sitting in between, and prints the comparison: the scores side by side with the characters each was shown,
   question by question the graph against each (better, even, worse), and each answerer's score per core question
   and level. Where the set has questions without a known answer, a table apart from the scores counts for each
-  answerer how many it said aren't known. One that can't sit (no report yet, the web search down) is listed with why.
+  answerer how many it said aren't known; where it has false-premise questions, another counts how many each corrected
+  or went along with. One that can't sit (no report yet, the web search down) is listed with why.
   Every score comes with a 95 % range: where it could lie on another draw of questions like these. Questions written
   from one page rise and fall together, so they count as fewer (a Wilson interval on their effective number, clustered
   by page). The graph's lead over each baseline gets a range of its own, from the differences question by question, so
