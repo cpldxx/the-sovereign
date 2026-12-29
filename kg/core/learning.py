@@ -26,6 +26,7 @@ from agents.strategist import research_questions
 from core import charter, exam
 from core import database as kgdb
 from core.database import ArcadeDB, now
+from core.database import moment as _at
 
 # The machine's timezone (the launcher passes it in; containers run on UTC) until the user saves their own.
 DEFAULTS = {"enabled": True, "times": ["03:00"], "timezone": os.getenv("SOVEREIGN_TIMEZONE") or "UTC", "curiosity": 2,
@@ -105,19 +106,6 @@ async def last_cycle(db: ArcadeDB, domain: str) -> dict | None:
 
 
 # ── Progress ───────────────────────────────────────────────────────────────
-
-def _at(stamp) -> datetime | None:
-    """A stored time as an aware datetime: ISO text (UTC when it names no zone) or a datetime's milliseconds."""
-    if stamp is None or stamp == "" or isinstance(stamp, bool):
-        return None
-    try:
-        if isinstance(stamp, (int, float)):
-            return datetime.fromtimestamp(stamp / 1000, timezone.utc)
-        t = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except (ValueError, OverflowError, OSError):
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-
 
 def _late(since: datetime | None, at: datetime, hours: float) -> int | None:
     """Whole hours since `since` when that is more than `hours`, else None."""

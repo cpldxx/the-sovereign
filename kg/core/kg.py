@@ -965,14 +965,16 @@ async def search_vectors(db: ArcadeDB, domain: str, question: str) -> list[list[
     return await embed([question, *await _search_texts(db, domain, question)])
 
 
-async def _query(db: ArcadeDB, domain: str, question: str, k: int, empty: dict) -> dict:
-    vectors = await search_vectors(db, domain, question)
-    entities = _closest([await kgdb.search_entities(db, domain, v, k) for v in vectors], k)
-    hit_facts = _closest([await kgdb.search_facts(db, domain, v, k) for v in vectors], k)
+async def ranked(vectors: list[list[float]], k: int, search_entities, search_facts, expand) -> tuple[list, list]:
+    """The entities and facts found for a question searched by `vectors`: the closest of each, then the facts around
+    them. Where they are looked up is the caller's: the graph as it is (_query) or as it was (core/snapshot.py) —
+    search_entities(vector, k), search_facts(vector, k), expand(entity uids, limit) → facts with their `embedding`."""
+    entities = _closest([await search_entities(v, k) for v in vectors], k)
+    hit_facts = _closest([await search_facts(v, k) for v in vectors], k)
     seeds = {e["uid"] for e in entities} | {u for f in hit_facts for u in (f["source_uid"], f["target_uid"])}
     # The facts around them, closest to the question first: strongest first, the same hub facts ("the Big Three
     # prioritized HBM allocation") filled 7 of the 15 an exam question was shown, whatever it asked (2026-10-29).
-    around = await kgdb.expand(db, domain, sorted(seeds), limit=AROUND, embeddings=True)
+    around = await expand(sorted(seeds), AROUND)
     for f in around:
         v = f.pop("embedding", None)
         f["similarity"] = round(max(kgdb.cosine(v, q) for q in vectors), 4) if v else 0.0
@@ -983,6 +985,14 @@ async def _query(db: ArcadeDB, domain: str, question: str, k: int, empty: dict) 
         if f["uid"] not in seen:
             seen.add(f["uid"])
             facts.append(f)
+    return entities, facts
+
+
+async def _query(db: ArcadeDB, domain: str, question: str, k: int, empty: dict) -> dict:
+    entities, facts = await ranked(
+        await search_vectors(db, domain, question), k,
+        lambda v, n: kgdb.search_entities(db, domain, v, n), lambda v, n: kgdb.search_facts(db, domain, v, n),
+        lambda uids, n: kgdb.expand(db, domain, uids, limit=n, embeddings=True))
     known = {e["uid"] for e in entities}
     endpoints = {u for f in facts for u in (f["source_uid"], f["target_uid"])} - known
     entities += await kgdb.get_entities(db, domain, sorted(endpoints))

@@ -30,6 +30,7 @@ import math
 import os
 import re
 import uuid
+from array import array
 from datetime import datetime, timezone
 
 import httpx
@@ -150,6 +151,19 @@ class ArcadeDBError(RuntimeError):
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def moment(stamp) -> datetime | None:
+    """A stored time as an aware datetime: ISO text (UTC when it names no zone) or a datetime's milliseconds."""
+    if stamp is None or stamp == "" or isinstance(stamp, bool):
+        return None
+    try:
+        if isinstance(stamp, (int, float)):
+            return datetime.fromtimestamp(stamp / 1000, timezone.utc)
+        t = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def new_uid(prefix: str) -> str:
@@ -537,6 +551,29 @@ async def get_facts(db: ArcadeDB, domain: str, uids: list[str]) -> list[dict]:
         domain, f"MATCH (a:Entity)-[r:Fact]->(b:Entity) WHERE r.uid IN $uids RETURN {_FACT_COLUMNS}", uids=uids
     )
     return [_fact(r) for r in rows]
+
+
+async def every_row(db: ArcadeDB, domain: str, kind: str, page: int = 500) -> list[dict]:
+    """The whole graph as stored (core/snapshot.py): every "fact" (superseded ones too; `disbelief`, not weight) or
+    "entity" with its embedding, or every "episode" with its date. Read in pages by uid: one answer holds only so many
+    rows, and with the embeddings would be tens of megabytes. Embeddings are kept in 4 bytes a number as each page
+    arrives: Python floats take 32, some 500 MB for 20,000 facts."""
+    match, uid, columns = {
+        "fact": ("(a:Entity)-[r:Fact]->(b:Entity)", "r.uid", f"{_FACT_COLUMNS}, r.embedding AS embedding"),
+        "entity": ("(e:Entity)", "e.uid", "e.uid AS uid, e.name AS name, e.created_at AS created_at, "
+                                          "e.embedding AS embedding"),
+        "episode": ("(ep:Episode)", "ep.uid", "ep.uid AS uid, ep.created_at AS created_at"),
+    }[kind]
+    rows: list[dict] = []
+    while True:
+        found = await db.cypher(domain, f"MATCH {match} WHERE {uid} > $after RETURN {columns} ORDER BY {uid} LIMIT $n",
+                                after=rows[-1]["uid"] if rows else "", n=page)
+        for r in found:
+            if r.get("embedding"):
+                r["embedding"] = array("f", r["embedding"])
+        rows += found
+        if len(found) < page:
+            return rows
 
 
 async def repair_name_keys(db: ArcadeDB, domain: str) -> int:
