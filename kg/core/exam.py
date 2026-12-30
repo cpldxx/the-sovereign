@@ -63,13 +63,15 @@
            moves with nothing learned — the exam's own noise floor — and what moved it, question by question: the
            grader alone (the same answer, other points), the answer (other words from the same facts), or the graph
            (other facts shown: it changed in between). Kept out of the graph's series: it measures the exam
+    curve  the graph as it stood at past dates sits the same set, the same way (core/curve.py): what it learned over
+           time, on one set. Kept out of the graph's series too
 
 Taken after each learning cycle (the research service), once when a charter is confirmed (the baseline), and on demand.
 The exam is the Setting document "exam", the practice set "exam_practice", their sources' sketches "exam_sketches",
-the latest comparison "exam_compare", the latest resit "exam_resit"; each sitting an ExamRun document (its `kind`:
-"practice", or none for the exam; its `answerer`, or none for the graph; its `batch` when part of a comparison, its
-`resit` when part of a resit). A version a new one replaced is an
-ExamVersion document: the set as it was (`value`), when it was set and replaced, its sources' sketches as they were.
+the latest comparison "exam_compare", the latest resit "exam_resit", the latest curve "exam_curve"; each sitting an
+ExamRun document (its `kind`: "practice", or none for the exam; its `answerer`, or none for the graph; its `batch` when
+part of a comparison, its `resit` or `curve` when part of one). A version a new one replaced is an ExamVersion
+document: the set as it was (`value`), when it was set and replaced, its sources' sketches as they were.
 Its sources stay held out (held_out), so it can be sat again later.
 """
 
@@ -81,7 +83,7 @@ import os
 import re
 import statistics
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date, datetime
 from typing import Literal
 from urllib.parse import urldefrag, urlsplit
@@ -342,6 +344,11 @@ class Answerer:
 
     def text(self, item: dict) -> str:
         raise NotImplementedError
+
+    async def size(self, db: ArcadeDB, domain: str) -> dict:
+        """The graph at the sitting: its entities and valid facts, as they stand."""
+        found = await kgdb.domain_stats(db, domain)
+        return {"entities": found["entity_count"], "facts": found["fact_count"]}
 
 
 class Graph(Answerer):
@@ -1082,9 +1089,11 @@ async def pace(db: ArcadeDB, domain: str) -> float | None:
     sittings, the slowest — the model's speed varies with what else the machine does, and a sitting must fit its time
     on a slow day too. Only the questions asked anew count (_sit): a kept verdict, a question the graph found nothing
     for and one that could not be graded take no time to speak of, and a sitting of those — the baseline on an empty
-    graph — would call every sitting short. None until a sitting asked PACED questions (sittings from before
-    2026-12-20 recorded no answering time)."""
-    runs = await kgdb.find_docs(db, domain, "ExamRun", (), "answerer IS NULL AND anew > 0", order="n DESC", limit=20)
+    graph — would call every sitting short. A curve's sittings don't count: past graphs are searched
+    another way (core/snapshot.py). None until a sitting asked PACED questions (sittings from before 2026-12-20 recorded
+    no answering time)."""
+    runs = await kgdb.find_docs(db, domain, "ExamRun", (), "answerer IS NULL AND anew > 0 AND `curve` IS NULL",
+                                order="n DESC", limit=20)
     took = [r["answering"] / r["anew"] for r in runs if (r.get("anew") or 0) >= PACED and r.get("answering")]
     return round(max(took), 1) if took else None
 
@@ -1327,15 +1336,16 @@ async def take(db: ArcadeDB, domain: str, fresh: bool = False, kind: str = "exam
 
 
 async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer, batch: str = "",
-               resit: str = "") -> dict:
-    """A sitting (take), the domain already claimed; `batch`: the comparison it is part of (sit_all); `resit`: the
-    repeats it is one of (resit) — every answer and grade written anew, nothing kept from a sitting before."""
+               anew_as: dict | None = None) -> dict:
+    """A sitting (take), the domain already claimed; `batch`: the comparison it is part of (sit_all); `anew_as`: what
+    marks it as one of several in a row (in_a_row: {"resit": id}) — every answer and grade written anew, nothing kept
+    from a sitting before."""
     started = time.monotonic()
     exam = await ensure(db, domain, fresh, kind)
     await who.prepare(db, domain, exam)
-    last = None if resit else await latest(db, domain, kind, who.name)
+    last = None if anew_as else await latest(db, domain, kind, who.name)
     before = {x["id"]: x for x in last["items"]} if last and last["version"] == exam["version"] else {}
-    memo = {} if resit else await _grades(db, domain, kind, who=who)
+    memo = {} if anew_as else await _grades(db, domain, kind, who=who)
     items = []
     answering, anew = 0.0, 0   # the seconds the questions the model was asked took, and their number: the pace
     for i, q in enumerate(exam["questions"]):
@@ -1381,17 +1391,17 @@ async def _sit(db: ArcadeDB, domain: str, fresh: bool, kind: str, who: Answerer,
         cores.append({"core": n, "question": question, "score": score, "status": _status(score)})
     apart = {key: await _sit_apart(db, domain, key, exam.get(key) or [], who,
                                    {x["id"]: x for x in last.get(key) or []} if before else {}) for key in APART}
-    stats = await kgdb.domain_stats(db, domain)
+    size = await who.size(db, domain)
     run = {"version": exam["version"], "score": round(100 * sum(x["points"] for x in items) / (2 * len(items))),
            "answered": sum(x["points"] == 2 for x in items), "partial": sum(x["points"] == 1 for x in items),
            "open": sum(x["points"] == 0 for x in items), "conflicts": sum(x["conflict"] for x in items),
            "total": len(items), "items": items, "cores": cores,
-           "graph": {"entities": stats["entity_count"], "facts": stats["fact_count"]},
+           "graph": size,
            "seconds": round(time.monotonic() - started), "n": time.time_ns(),   # n orders sittings
            "answering": round(answering, 1), "anew": anew,
            "grader": GRADER, **MODELS,
            **({"kind": kind} if kind != "exam" else {}), **({"answerer": who.name} if who.name != GRAPH.name else {}),
-           **({"batch": batch} if batch else {}), **({"resit": resit} if resit else {}),
+           **({"batch": batch} if batch else {}), **(anew_as or {}),
            **{key: sat for key, sat in apart.items() if sat}}
     return _ranged(await kgdb.insert_doc(db, domain, "ExamRun", run, RUN_JSON))
 
@@ -1420,7 +1430,7 @@ def start(db: ArcadeDB, domain: str, fresh: bool = False, kinds: tuple[str, ...]
 # ── Every answerer at one sitting: the comparison ─────────────────────────
 
 def _claim(domain: str, group: set[str]) -> None:
-    """Hold the domain for several sittings in a row (`group`: what holds it — a comparison, a resit)."""
+    """Hold the domain for several sittings in a row (`group`: what holds it — a comparison, a resit, a curve)."""
     if domain in _running:
         raise Busy(f"The exam of {domain} is being taken already")
     _running.add(domain)
@@ -1656,24 +1666,56 @@ def _enough(times: int) -> None:
 async def _resit(db: ArcadeDB, domain: str, kind: str, times: int) -> dict:
     record = {"kind": kind, "resit": str(time.time_ns()), "times": times, "started_at": now(), "finished_at": None,
               "stopped": ""}
-    await _store(db, domain, RESIT, record)
+
+    async def same() -> AsyncIterator[tuple[Answerer, dict]]:
+        for _ in range(times):
+            yield GRAPH, {"resit": record["resit"]}
+    await in_a_row(db, domain, RESIT, record, same())
+    return await noise(db, domain)
+
+
+async def in_a_row(db: ArcadeDB, domain: str, key: str, record: dict,
+                   sitters: AsyncIterator[tuple[Answerer, dict]]) -> None:
+    """Sittings of one set (record["kind"]) one after the other, the domain already claimed: each of the `sitters`, with
+    what marks its sitting, every answer and grade written anew. `record` is kept under the Setting `key`, with why
+    they stopped early (`stopped`): one that failed — the sittings so far still tell — or a set that changed."""
+    kind, n, version = record["kind"], 1, None
+    await _store(db, domain, key, record)
     try:
-        version = None
-        for n in range(1, times + 1):
-            try:
-                run = await _sit(db, domain, False, kind, GRAPH, resit=record["resit"])
-            except Exception as e:   # the model or the graph out of reach: the sittings so far still tell
-                record["stopped"] = f"sitting {n}: {type(e).__name__}: {e}"[:300]
-                break
+        async for who, marks in sitters:
+            run = await _sit(db, domain, False, kind, who, anew_as=marks)
             if version is not None and run["version"] != version:   # the charter changed: another set
                 record["stopped"] = f"sitting {n}: the {kind} was set again (version {run['version']})"
                 break
             version = run["version"]
-            print(f"[Exam] {domain} {kind} sitting {n} of {times} anew: {run['score']}/100", flush=True)
+            print(f"[Exam] {domain} {kind} sitting {n} anew: {run['score']}/100", flush=True)
+            n += 1
+    except Exception as e:   # the model or the graph out of reach
+        record["stopped"] = f"sitting {n}: {type(e).__name__}: {e}"[:300]
     finally:   # ended, if not as planned: "interrupted" is only for a KG that stopped during it
         record["finished_at"] = now()
-        await _store(db, domain, RESIT, record)
-    return await noise(db, domain)
+        await _store(db, domain, key, record)
+
+
+async def sat_in_a_row(db: ArcadeDB, domain: str, key: str, mark: str,
+                       group: set[str]) -> tuple[dict, list[dict]] | None:
+    """The latest sittings in a row kept under `key` (in_a_row), None before the first: the record with `running`,
+    `interrupted` (the KG restarted during it), the set's version, who graded and answered, and the `sittings` in the
+    order they sat — and the sittings themselves, whole: those marked `mark`, of the first one's version."""
+    doc = await _setting(db, domain, key)
+    if not doc:
+        return None
+    record = doc["value"]
+    runs = await kgdb.find_docs(db, domain, "ExamRun", RUN_JSON, f"`{mark}` = :p_{mark}", order="n ASC", limit=50,
+                                **{f"p_{mark}": record[mark]})
+    runs = [r for r in runs if r["version"] == runs[0]["version"]]
+    first = runs[0] if runs else {}
+    ended = bool(record.get("finished_at"))
+    return {**record, "running": domain in group and not ended, "interrupted": not ended and domain not in group,
+            "version": first.get("version"), **{k: first.get(k) for k in ("grader", *MODELS)},
+            "sittings": [{**{k: r.get(k) for k in ("score", "answered", "partial", "open", "conflicts", "total", "graph",
+                                                  "seconds")},
+                          "score_range": score_range(r.get("items") or [])} for r in runs]}, runs
 
 
 def _apart(runs: list[dict]) -> dict:
@@ -1712,21 +1754,8 @@ async def noise(db: ArcadeDB, domain: str) -> dict | None:
     early, running, interrupted (the KG restarted during it), version, grader, answer_model, grader_model,
     sittings: [{score, score_range, answered, partial, open, conflicts, total, graph, seconds}] in the order they sat}
     and how far they lie apart (_apart). Only sittings of the first one's version: a resit stops at another."""
-    doc = await _setting(db, domain, RESIT)
-    if not doc:
-        return None
-    record = doc["value"]
-    runs = await kgdb.find_docs(db, domain, "ExamRun", RUN_JSON, "`resit` = :p_resit", order="n ASC", limit=50,
-                                p_resit=record["resit"])
-    runs = [r for r in runs if r["version"] == runs[0]["version"]]
-    first = runs[0] if runs else {}
-    return {**record, "running": resitting(domain) and not record.get("finished_at"),
-            "interrupted": not record.get("finished_at") and not resitting(domain),
-            "version": first.get("version"), **{k: first.get(k) for k in ("grader", *MODELS)},
-            "sittings": [{**{k: r.get(k) for k in ("score", "answered", "partial", "open", "conflicts", "total", "graph",
-                                                  "seconds")},
-                          "score_range": score_range(r.get("items") or [])} for r in runs],
-            **_apart(runs)}
+    found = await sat_in_a_row(db, domain, RESIT, "resit", _resitting)
+    return {**found[0], **_apart(found[1])} if found else None
 
 
 def noise_markdown(n: dict | None) -> str:
@@ -1795,10 +1824,11 @@ def read_against(runs: list[dict], f: dict | None) -> list[dict]:
 
 async def _sittings(db: ArcadeDB, domain: str, kind: str, by: str, json_fields: tuple[str, ...],
                     limit: int) -> list[dict]:
-    """One answerer's sittings of one set, newest first — its series: never a resit's. The exam's sittings predate
-    `kind`, the graph's `answerer`."""
+    """One answerer's sittings of one set, newest first — its series: never a resit's or a curve's. The exam's
+    sittings predate `kind`, the graph's `answerer`."""
     where = ("kind = 'practice'" if kind == "practice" else "kind IS NULL") + \
-            (" AND answerer IS NULL" if by == GRAPH.name else " AND answerer = :answerer") + " AND `resit` IS NULL"
+            (" AND answerer IS NULL" if by == GRAPH.name else " AND answerer = :answerer") + \
+            " AND `resit` IS NULL AND `curve` IS NULL"
     return await kgdb.find_docs(db, domain, "ExamRun", json_fields, where, order="n DESC", limit=limit, answerer=by)
 
 

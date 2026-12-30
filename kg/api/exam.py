@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from core import auth, exam
+from core import auth, curve, exam
 
 router = APIRouter(tags=["exam"])
 
@@ -134,6 +134,45 @@ async def api_noise(domain_name: str, req: Request, format: Literal["json", "mar
     if format == "markdown":
         return PlainTextResponse(exam.noise_markdown(found))
     return {"running": exam.resitting(domain_name), "resit": found}
+
+
+class Curve(BaseModel):
+    wait: bool = False   # sit now and return the curve (an hour or more with a local model); else in the background
+    kind: Literal["exam", "practice"] = "exam"
+    points: int = Field(curve.POINTS, ge=2, le=8)   # dates, the present the last
+
+
+@router.post("/domains/{domain_name}/exam/curve")
+async def api_draw_curve(domain_name: str, req: Request, body: Curve | None = None):
+    """The graph as it stood at `points` dates, evenly apart from its first fact to now, sits the exam (or the practice
+    set) as it is, every answer and grade written anew (GET). Kept out of the graph's scores. A domain without a
+    charter is skipped."""
+    auth.require(domain_name, "editor")
+    db = req.app.state.db
+    if not (await exam.charter.get(db, domain_name))["charter"]:
+        return {"skipped": "no research charter yet"}
+    body = body or Curve()
+    if body.wait:
+        try:
+            return await curve.draw(db, domain_name, body.kind, body.points)
+        except exam.Busy as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"The curve failed: {type(e).__name__}: {e}")
+    if not curve.start(db, domain_name, body.kind, body.points):
+        return {"busy": True}
+    return JSONResponse({"started": True}, status_code=202)
+
+
+@router.get("/domains/{domain_name}/exam/curve")
+async def api_curve(domain_name: str, req: Request, format: Literal["json", "markdown"] = "json"):
+    """The latest learning curve ({running, curve}; null before the first): the score of the graph as it stood at each
+    date, on one set — or, with format=markdown, what `./sovereign curve` prints."""
+    auth.require(domain_name)
+    found = await curve.latest(req.app.state.db, domain_name)
+    if format == "markdown":
+        return PlainTextResponse(curve.markdown(found))
+    return {"running": curve.drawing(domain_name), "curve": found}
 
 
 @router.get("/domains/{domain_name}/exam/versions")

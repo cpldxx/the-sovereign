@@ -16,7 +16,7 @@ today. Compare past states with each other and with the present rebuilt the same
 import asyncio
 import math
 from array import array
-from datetime import datetime
+from datetime import datetime, timezone
 
 from core import database as kgdb
 from core import kg
@@ -93,6 +93,15 @@ class History:
                                                           "unit": _unit(e.get("embedding"))}) for e in entities]
         self._read_at = {e["uid"]: t for e in episodes if (t := moment(e.get("created_at")))}
 
+    def dates(self, points: int) -> list[datetime]:
+        """`points` dates evenly apart from the graph's first fact, itself left out, to now, the last. None for a graph
+        without a dated fact."""
+        made = [t for t, _, _ in self._facts if t]
+        if not made:
+            return []
+        first, last = min(made), datetime.now(timezone.utc)
+        return [first + (last - first) * n / points for n in range(1, points)] + [last]
+
     def at(self, when: datetime) -> Snapshot:
         """The graph as it stood at `when` (an aware datetime). What has no creation date was there from the start."""
         facts = [_then(f, when, self._read_at) for made, ended, f in self._facts
@@ -103,5 +112,6 @@ class History:
 
 
 async def load(db: ArcadeDB, domain: str) -> History:
-    """The domain's whole history, read once."""
-    return History(*[await kgdb.every_row(db, domain, kind) for kind in ("fact", "entity", "episode")])
+    """The domain's whole history, read once. Built in a thread: every embedding is normalized, seconds on a large graph."""
+    rows = [await kgdb.every_row(db, domain, kind) for kind in ("fact", "entity", "episode")]
+    return await asyncio.to_thread(History, *rows)

@@ -24,6 +24,9 @@
 #   ./sovereign resit <domain> [practice] [times]
 #                                          the graph sits the exam again and again (3 times), every answer and grade
 #                                          written anew; prints how far the score moves with nothing learned
+#   ./sovereign curve <domain> [practice] [points]
+#                                          the graph as it stood at past dates (5, the last one now) sits the exam;
+#                                          prints the learning curve
 #   ./sovereign hooks                     install the git hooks (no secrets / data / co-author lines in commits)
 #
 # Logs: .logs/<service>.log · PIDs: .run/<service>.pid
@@ -339,6 +342,18 @@ case "${1:-}" in
     curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" -d "{\"kind\": \"$kind\", \"times\": $times}" "$at" \
       | python3 -c "import json,sys; b=json.load(sys.stdin); 'started' in b or sys.exit(f'not started: {b}')"
     echo "the graph sits the $kind of $domain $times times, every answer and grade written anew (minutes each)"
+    while curl -fsS "${auth[@]}" "$at" | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin)['running'] else 1)"; do
+      printf "."; sleep 30
+    done
+    echo; curl -fsS "${auth[@]}" "$at?format=markdown" ;;
+  curve)
+    usage="usage: ./sovereign curve <domain> [exam|practice] [points: 2-8]"
+    domain="${2:?$usage}"; kind="${3:-exam}"; points="${4:-5}"
+    [[ "$kind" == exam || "$kind" == practice ]] && [[ "$points" =~ ^[2-8]$ ]] || { echo "$usage"; exit 1; }
+    kg_api; auth=(-H "Authorization: Bearer $KG_TOKEN"); at="$KG_URL/domains/$domain/exam/curve"
+    curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" -d "{\"kind\": \"$kind\", \"points\": $points}" "$at" \
+      | python3 -c "import json,sys; b=json.load(sys.stdin); 'started' in b or sys.exit(f'not started: {b}')"
+    echo "the graph of $domain as it stood at $points dates sits the $kind, one after the other (minutes each)"
     while curl -fsS "${auth[@]}" "$at" | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin)['running'] else 1)"; do
       printf "."; sleep 30
     done

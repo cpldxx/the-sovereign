@@ -147,6 +147,13 @@ by itself   a learning cycle at the times you set (Settings › Learning): what'
   sittings stay out of the graph's scores. The app (and the Head) read each change in the score against that spread:
   a change no larger than what the same set, graded by the same grader, moved by with nothing learned is called noise,
   not learning; until a resit has measured it, the app offers one.
+  Scores of different versions of the exam can't be compared, so the score history alone doesn't tell what months of
+  research were worth. `./sovereign curve <domain>` does: the graph as it stood at five dates, evenly apart from its
+  first fact to now, sits the exam as it is today, every answer and grade written anew. Each past state is rebuilt from
+  the dates the graph keeps (what was created by then and not yet superseded or forgotten) and searched the way today's
+  is. It is a reconstruction: an entity deleted since is gone from its past too. So the last point is the present
+  rebuilt the same way, and the gain from the first point to the last comes with a 95 % range, paired on the same
+  questions. These sittings stay out of the graph's scores too.
   More questions narrow the score's range and lengthen a sitting: `EXAM_PAGES` and `EXAM_PRACTICE_PAGES` set the pages
   each core question's questions are written from (1 to 6, three questions a page; 3 and 2 by default), for the next
   set — the current one stays as it was set. `EXAM_SITTING_MINUTES` (0: no limit) is the time a sitting may take: a

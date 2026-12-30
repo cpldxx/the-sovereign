@@ -123,8 +123,8 @@ running the lab, labeling, or a decision.
 - [ ] Past graph snapshots re-sit the same pool: a learning curve
   - [x] The graph as it stood at a past date, rebuilt from the dates its facts, entities and pages keep, and searched
     the way Graph RAG searches today's (2026-12-30)
-  - [ ] The graph as it stood at several past dates sits the current set, answers and grades written anew, kept out of
-    its scores; the curve in the API and `./sovereign curve`
+  - [x] The graph as it stood at several past dates sits the current set, answers and grades written anew, kept out of
+    its scores; the curve in the API and `./sovereign curve` (2026-12-31)
   - [ ] Shown in the app beside the score
   - [ ] *(owner)* Run it on a real domain; the curve goes under Measured
 - [ ] *(owner)* Grade a sample of answers by hand

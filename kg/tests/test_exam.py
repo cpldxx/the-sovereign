@@ -5,12 +5,13 @@ web and Graph RAG are stood in; db tests use a throwaway database (conftest.scra
 
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from core import charter, exam, kg, learning, stats
+from core import charter, curve, exam, kg, learning, snapshot, stats
 from core import database as kgdb
 from core.exam import CoreExam, Grade, Pick, Plan, Verdict, Written
 
@@ -433,11 +434,12 @@ def sittings(monkeypatch):
     async def find_docs(db, d, type_, fields=(), where="", order="", limit=100, **params):
         if "batch" in params:   # the sittings of one comparison, in the order they sat
             return sorted((r for r in runs if r.get("batch") == params["batch"]), key=lambda r: r["n"])[:limit]
-        if "p_resit" in params:   # the sittings of one resit, in the order they sat
-            return sorted((r for r in runs if r.get("resit") == params["p_resit"]), key=lambda r: r["n"])[:limit]
+        for mark in ("resit", "curve"):   # the sittings of one resit or curve, in the order they sat
+            if f"p_{mark}" in params:
+                return sorted((r for r in runs if r.get(mark) == params[f"p_{mark}"]), key=lambda r: r["n"])[:limit]
         by = None if "answerer IS NULL" in where else params["answerer"]
         mine = [r for r in runs if "kind" not in r and r.get("answerer") == by
-                and not (r.get("resit") and "`resit` IS NULL" in where)]
+                and not any(r.get(mark) and f"`{mark}` IS NULL" in where for mark in ("resit", "curve"))]
         return sorted(mine, key=lambda r: -r["n"])[:limit]
 
     async def insert_doc(db, d, type_, doc, fields=()):
@@ -1480,6 +1482,7 @@ async def test_the_pace_is_the_slowest_recent_sitting_by_the_questions_the_model
     assert await exam.pace(None, "d") is None        # nothing measured
     sittings += [{"n": 1, "total": 10, "anew": 10, "answering": 300.0},
                  {"n": 2, "total": 10, "anew": 10, "answering": 450.0, "resit": "r"},   # a resit counts too
+                 {"n": 2, "total": 10, "anew": 10, "answering": 900.0, "curve": "c"},   # past graphs: another search
                  {"n": 3, "total": 10, "anew": 4, "answering": 100.0},   # six verdicts kept: the four asked count
                  {"n": 4, "total": 10, "anew": 2, "answering": 400.0},   # too few asked to tell
                  {"n": 5, "total": 10, "anew": 0, "answering": 0.0},     # an empty graph: the model never asked
@@ -1959,3 +1962,82 @@ async def test_a_set_keeps_one_question_of_each_kind_a_core_question_and_holds_t
     assert {k: len(v) for k, v in split.items()} == {"questions": 3, "unanswerable": 1, "false_premise": 1}
     assert [u for k, u in wrote if k == "false_premise"] == ["https://a.example/1", "https://a.example/2"]
     assert "https://a.example/2" in {q["source"]["url"] for q in exam._asked({"false_premise": split["false_premise"]})}
+
+
+# ── The learning curve (core/curve.py) ─────────────────────────────────────
+
+THEN_KNOWN, LEARNED = "Leqembi is an antibody.", "Leqembi slowed decline by 27% over 18 months."
+
+
+@pytest.fixture
+def learned(monkeypatch, again, sittings):
+    """A graph that learned one fact 30 days ago and another 5 days ago, everything a question's search finds."""
+    today = datetime.now(timezone.utc)
+
+    def row(uid, text, days):
+        return {"uid": uid, "fact": text, "relation": "is", "source_uid": "e1", "target_uid": "e2", "invalid_at": None,
+                "created_at": (today - timedelta(days=days)).isoformat(), "sources": ["ep"], "evidence": 1,
+                "disbelief": 0.2, "embedding": [1.0, 0.0]}
+    history = snapshot.History([row("f1", THEN_KNOWN, 30), row("f2", LEARNED, 5)],
+                               [{"uid": u, "name": u, "created_at": None, "embedding": None} for u in ("e1", "e2")], [])
+
+    async def load(db, domain):
+        return history
+
+    async def vectors(db, domain, question):
+        return [[1.0, 0.0]]
+    monkeypatch.setattr(curve.snapshot, "load", load)
+    monkeypatch.setattr(curve.kg, "search_vectors", vectors)
+    known = Verdict(points=2, answer="An antibody.", facts=[1])
+    _Again.script = {QUESTIONS[0]["question"]: [known] * 4,
+                     QUESTIONS[1]["question"]: [Verdict(points=2, answer="The facts don't say.")] * 2   # cites none: never graded
+                     + [Verdict(points=2, answer="27% over 18 months.", facts=[2])] * 2}
+    return again
+
+
+async def test_past_graphs_sit_todays_set_and_the_curve_tells_what_was_learned(learned, sittings):
+    """The same questions, the graph as it stood at each date: shown only what it knew then. Kept out of the graph's
+    series, as a resit is."""
+    c = await curve.draw(None, "d", points=3)   # 20 and 10 days ago, and now
+    assert [(s["score"], s["graph"]) for s in c["sittings"]] == [
+        (50, {"entities": 2, "facts": 1}), (50, {"entities": 2, "facts": 1}), (100, {"entities": 2, "facts": 2})]
+    dates = [datetime.fromisoformat(s["as_of"]) for s in c["sittings"]]
+    assert [round((dates[-1] - d).total_seconds() / 86400) for d in dates] == [20, 10, 0]
+    shown = [p for system, p in _Agent.prompts if system == exam.ANSWER]
+    assert [THEN_KNOWN in p for p in shown] == [True] * 6 and [LEARNED in p for p in shown] == [False] * 4 + [True] * 2
+    assert c["gain"]["lead"] == 50 and c["version"] == 1 and c["finished_at"] and not c["stopped"]
+    assert not c["running"] and not c["interrupted"] and c["noise_floor"] is None
+    assert not exam.running("d") and not curve.drawing("d")
+    md = curve.markdown(c)
+    assert "| 2 | 1 | 50 |" in md and "| 2 | 2 | 100 |" in md and "+50 points on the same questions" in md
+    assert "resit" not in md
+    assert await exam.history(None, "d") == [] and await exam.latest(None, "d") is None
+    learned[exam.RESIT] = {"kind": "exam", "resit": "r", "times": 2, "started_at": "s", "finished_at": "f",
+                           "stopped": ""}
+    sittings += [{**sittings[0], "curve": None, "resit": "r", "score": score} for score in (50, 54)]
+    c = await curve.latest(None, "d")
+    assert c["noise_floor"]["spread"] == 4 and "moved by 4 points over 2 sittings" in curve.markdown(c)
+
+
+async def test_a_curve_that_cannot_be_drawn_says_why(monkeypatch, learned):
+    assert await curve.latest(None, "d") is None and curve.markdown(None).startswith("No curve yet")
+    with pytest.raises(exam.ExamError, match="two dates"):
+        await curve.draw(None, "d", points=1)
+
+    async def nothing(db, domain):
+        return snapshot.History([], [], [])
+    monkeypatch.setattr(curve.snapshot, "load", nothing)
+    c = await curve.draw(None, "d")
+    assert c["stopped"] == "sitting 1: ExamError: The graph holds no fact yet" and c["finished_at"]
+    assert c["sittings"] == [] and c["gain"] is None and "Stopped early" in curve.markdown(c)
+    assert not exam.running("d")
+
+
+async def test_a_curve_holds_the_domain_until_every_date_has_sat(learned, sittings):
+    assert curve.start(None, "d", points=2)
+    assert exam.running("d") and curve.drawing("d") and not curve.start(None, "d")
+    with pytest.raises(exam.Busy):
+        await exam.take(None, "d")
+    await asyncio.gather(*exam._tasks)
+    assert not exam.running("d") and not curve.drawing("d")
+    assert len((await curve.latest(None, "d"))["sittings"]) == 2
